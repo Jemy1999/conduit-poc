@@ -33,7 +33,6 @@ class AppTheme {
     final variant = theme.variantFor(Brightness.light);
     final tokens = AppColorTokens.light(theme: theme);
     return _buildCupertinoThemeData(
-      fontFamily: 'PingFang SC',
       brightness: Brightness.light,
       variant: variant,
       tokens: tokens,
@@ -132,6 +131,7 @@ class AppTheme {
 
     return ThemeData(
       useMaterial3: true,
+      fontFamily: 'PingFang SC',
       brightness: brightness,
       colorScheme: colorScheme,
       scaffoldBackgroundColor: surfaces.background,
