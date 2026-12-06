@@ -6,7 +6,7 @@ class VoiceTranscriptCorrector {
   const VoiceTranscriptCorrector();
 
   /// 品牌词与学科术语的正则纠错规则。顺序敏感：长词优先。
-  static const List<_Rule> _rules = [
+  static final List<_Rule> _rules = [
     _Rule(RegExp(r'[智至自致][学学历]?超[闹脑闹]?[aiAI艾]*'), '致学超脑AI'),
     _Rule(RegExp(r'[智至自][学]科技'), '致学科技'),
     _Rule(RegExp(r'致学超脑[aiAI艾]'), '致学超脑AI'),
