@@ -1055,24 +1055,22 @@ final class ShareViewController: UIViewController {
     guard let url = URL(string: "\(shareSchemePrefix)-\(hostAppBundleIdentifier):share") else {
       return
     }
+    // Open the host app from the share extension. `UIApplication` is not
+    // available inside an extension process, so use the documented
+    // extensionContext.open first and fall back to walking the responder
+    // chain for an `openURL:` implementation.
+    if let context = extensionContext, context.responds(to: sel_registerName("open:completionHandler:")) {
+      context.open(url, options: [:], completionHandler: nil)
+      return
+    }
+    let selectorOpenURL = sel_registerName("openURL:")
     var responder = self as UIResponder?
-
-    if #available(iOS 18.0, *) {
-      while responder != nil {
-        if let application = responder as? UIApplication {
-          application.open(url, options: [:], completionHandler: nil)
-        }
-        responder = responder?.next
+    while responder != nil {
+      if responder?.responds(to: selectorOpenURL) == true {
+        _ = responder?.perform(selectorOpenURL, with: url)
+        return
       }
-    } else {
-      let selectorOpenURL = sel_registerName("openURL:")
-
-      while responder != nil {
-        if responder?.responds(to: selectorOpenURL) == true {
-          _ = responder?.perform(selectorOpenURL, with: url)
-        }
-        responder = responder?.next
-      }
+      responder = responder?.next
     }
   }
 
