@@ -258,10 +258,10 @@ class BrandService {
   }
 
   /// Brand-specific semantic labels for accessibility
-  static String get brandName => 'Conduit';
-  static String get brandDescription => 'Your AI Conversation Hub';
-  static String get connectionLabel => 'Hub Connection';
-  static String get networkLabel => 'Network Hub';
+  static String get brandName => '致学超脑AI';
+  static String get brandDescription => '致学科技 · AI 对话助手';
+  static String get connectionLabel => '服务器连接';
+  static String get networkLabel => '网络';
 
   /// Creates branded AppBar with consistent styling
   static PreferredSizeWidget createBrandAppBar({
