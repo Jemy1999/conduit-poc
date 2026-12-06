@@ -1449,7 +1449,21 @@ NativeAudioSheetParts buildNativeAudioSheetParts(
     appSettings.ttsEngine,
     ttsVoices,
   );
-  final selectedVoiceId = selectedTtsVoiceOptionId(appSettings, ttsVoices);
+  final rawSelectedVoiceId = selectedTtsVoiceOptionId(appSettings, ttsVoices);
+
+  // 致学超脑AI：内置小智系列 neural 音色（Edge TTS，免密钥），置于列表最前，
+  // 作为默认朗读音色；系统声音保留在下方作为降级。
+  const neuralVoiceId = 'zh-CN-YunxiNeural';
+  const neuralVoices = <Map<String, String>>[
+    {'id': 'zh-CN-YunxiNeural', 'label': '小智（云希）', 'subtitle': '男声 · 情感 neural'},
+    {'id': 'zh-CN-XiaoxiaoNeural', 'label': '小智女声（晓晓）', 'subtitle': '女声 · 情感 neural'},
+    {'id': 'zh-CN-YunjianNeural', 'label': '云健', 'subtitle': '男声 · 情感 neural'},
+    {'id': 'zh-CN-XiaoyiNeural', 'label': '晓伊', 'subtitle': '女声 · 情感 neural'},
+  ];
+  // 默认（系统默认/未设置）时高亮小智，保证开箱即用。
+  final selectedVoiceId = rawSelectedVoiceId == ttsSystemDefaultVoiceId
+      ? neuralVoiceId
+      : rawSelectedVoiceId;
 
   final voicePickerNav = NativeSheetItemConfig(
     id: 'tts-voice-picker',
@@ -1460,6 +1474,14 @@ NativeAudioSheetParts buildNativeAudioSheetParts(
     value: selectedVoiceId,
     filterAllLabel: l10n.ttsAllLanguages,
     options: [
+      for (final nv in neuralVoices)
+        NativeSheetOptionConfig(
+          id: nv['id']!,
+          label: nv['label']!,
+          subtitle: nv['subtitle']!,
+          sfSymbol: 'person.wave.2',
+          filterGroup: '致学超脑AI',
+        ),
       NativeSheetOptionConfig(
         id: ttsSystemDefaultVoiceId,
         label: l10n.ttsSystemDefault,
@@ -1722,6 +1744,10 @@ String _nativeVoiceSubtitle(AppLocalizations l10n, AppSettings settings) {
         settings.ttsServerVoiceName ??
         settings.ttsServerVoiceId ??
         l10n.ttsSystemDefault;
+    // 致学超脑AI：未显式设置音色时，展示默认的小智 neural 音色。
+    if (voice == l10n.ttsSystemDefault || voice.isEmpty) {
+      return '小智（云希）';
+    }
     return formatTtsVoiceDisplayName(voice);
   }
   final voice =
