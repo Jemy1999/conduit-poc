@@ -1122,7 +1122,6 @@
 					"$(inherited)",
 					"-ObjC",
 					"-lc++",
-					"-Wl,-u,_OrtGetApiBase",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai.debug;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -1411,7 +1410,6 @@
 					"$(inherited)",
 					"-ObjC",
 					"-lc++",
-					"-Wl,-u,_OrtGetApiBase",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai;
 				PRODUCT_NAME = "$(TARGET_NAME)";
