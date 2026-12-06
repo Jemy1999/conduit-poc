@@ -23,10 +23,19 @@ import '../widgets/auth_grouped_form.dart';
 /// It opens on the app's identity -- its icon, name and what it is for --
 /// then lists the backends in inset-grouped sections.
 class BackendChooserPage extends ConsumerWidget {
+  static bool _didRedirectToServer = false;
   const BackendChooserPage({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // 致学超脑AI：跳过后端选择，直连预置 Open WebUI 服务器。
+    // 服务器地址在连接页可修改（首次登录 / 退出登录入口）。
+    if (!BackendChooserPage._didRedirectToServer) {
+      BackendChooserPage._didRedirectToServer = true;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) context.go(Routes.serverConnection);
+      });
+    }
     final l10n = AppLocalizations.of(context)!;
     final cupertino = context.usesCupertinoChrome;
     final appleOnDeviceStatus = PlatformInfo.isIOS
