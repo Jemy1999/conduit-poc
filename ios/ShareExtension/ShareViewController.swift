@@ -1060,7 +1060,7 @@ final class ShareViewController: UIViewController {
     // extensionContext.open first and fall back to walking the responder
     // chain for an `openURL:` implementation.
     if let context = extensionContext, context.responds(to: sel_registerName("open:completionHandler:")) {
-      context.open(url, options: [:], completionHandler: nil)
+      context.open(url, completionHandler: nil)
       return
     }
     let selectorOpenURL = sel_registerName("openURL:")
