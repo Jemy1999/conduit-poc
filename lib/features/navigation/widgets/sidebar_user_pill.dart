@@ -1043,7 +1043,7 @@ final class NativeSettingsSheet {
         currentAvatarLabel: l10n.currentAvatar,
       ),
       menuItems: menuItems,
-      supportTitle: l10n.support致学超脑AI,
+      supportTitle: l10n.supportConduit,
       supportItems: supportItems,
       sections: sections,
       detailSheets: buildSettingsRootDetails(
@@ -1122,7 +1122,7 @@ class SidebarSearchAppBarLeading extends ConsumerWidget {
       child: ValueListenableBuilder<TextEditingValue>(
         valueListenable: controller,
         builder: (context, value, _) {
-          return 致学超脑AIGlassSearchField(
+          return ConduitGlassSearchField(
             controller: controller,
             focusNode: focusNode,
             hintText: hintText,
