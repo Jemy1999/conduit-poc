@@ -373,6 +373,9 @@ List<IosKeyboardAttachmentActionConfig> buildIosKeyboardAttachmentActions({
   return items
       .where((item) {
         if (item.id == ComposerOverflowActionIds.saveDraftAsNote) return true;
+        // 致学超脑AI：工具开关（Sub Agent / 文档 / 幻灯片等）不在主界面“+”面板
+        // 显示，工具默认全部开启；保留文件/照片/相机/网页等基础附件功能。
+        if (item.section == ComposerOverflowSection.tools) return false;
         if (hermesMode) {
           return item.enabled &&
               (item.id == ComposerOverflowActionIds.file ||
@@ -708,6 +711,8 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   OverlayEntry? _pttOverlayEntry;
   double _pttAmplitude = 0.0;
   static const _voiceTranscriptCorrector = VoiceTranscriptCorrector();
+  // 致学超脑AI：紧凑输入区默认显示「按住 说话」大语音条；点键盘图标切回文字输入。
+  bool _voiceBarMode = true;
   StreamSubscription<void>? _textSub;
   Timer? _contextSuggestionDebounce;
   Timer? _skillSuggestionDebounce;
@@ -4151,6 +4156,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
             ),
           );
         case QuickPillKind.tool:
+          // 致学超脑AI：工具开关不在主界面显示（默认全部开启即可），
+          // 避免在输入区露出 Sub Agent / 文档 / 幻灯片等工具面板。
+          continue;
+        /* 旧实现保留备查：工具 pill 已从主界面移除。
           final id = pill.targetId;
           final bool isSelected = selectedToolIds.contains(id);
           final IconData icon = Platform.isIOS
@@ -4176,6 +4185,7 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
               onTap: widget.enabled && !_isRecording ? handleTap : null,
             ),
           );
+          */
       }
     }
 
@@ -4507,6 +4517,16 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
                 ),
               ],
             ),
+            // 致学超脑AI：无文字且语音可用时，用全宽「按住 说话」大语音条覆盖
+            // 普通输入行。手势直接挂在语音条上（opaque），不会被 TextField 吞。
+            if (_voiceBarMode &&
+                !_hasText &&
+                voiceAvailable &&
+                !_isRecording &&
+                !_isTranscribing)
+              Positioned.fill(
+                child: _buildVoiceBar(),
+              ),
           ],
         ),
       );
@@ -6119,7 +6139,9 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       });
       _textSub?.cancel();
       _textSub = stream
-          .asyncMap<void>((text) async {
+          .asyncMap<void>((rawText) async {
+            // 致学超脑AI：云端 + 本机 STT 的识别结果统一经过品牌/术语纠错。
+            final text = _voiceTranscriptCorrector.correct(rawText);
             final updated = baseText.isEmpty
                 ? text
                 : '${baseText.trimRight()} $text';
@@ -6228,6 +6250,75 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         });
       }
     }
+  }
+
+  // --- 致学超脑AI：底部大语音条（豆包 / WorkBuddy 样式）---
+  /// 全宽「按住 说话」语音条：长按说话、上滑取消、松手纠错后发送；
+  /// 右端键盘图标切回文字输入。手势挂在自身（opaque），不与 TextField 竞争。
+  Widget _buildVoiceBar() {
+    final theme = context.conduitTheme;
+    final Color barColor = theme.buttonPrimary;
+    final Color barTextColor = theme.buttonPrimaryText;
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onLongPressStart: (_) => unawaited(_startPtt()),
+        onLongPressMoveUpdate: (details) => _movePtt(
+          details.offsetFromOrigin.dy,
+        ),
+        onLongPressEnd: (_) => unawaited(_endPtt()),
+        onLongPressCancel: () => _finishPtt(cancel: true),
+        child: Container(
+          decoration: BoxDecoration(
+            color: barColor.withValues(alpha: 0.10),
+            borderRadius: BorderRadius.circular(AppBorderRadius.round),
+            border: Border.all(color: barColor.withValues(alpha: 0.35)),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: Spacing.sm),
+          child: Row(
+            children: [
+              Icon(
+                Platform.isIOS ? CupertinoIcons.mic_fill : Icons.mic,
+                color: barColor,
+                size: conduitScaledIconExtent(context, IconSize.medium),
+              ),
+              const SizedBox(width: Spacing.sm),
+              Expanded(
+                child: Text(
+                  _pttActive
+                      ? (_pttCanceling ? '松开取消' : '正在聆听…松手发送')
+                      : '按住 说话',
+                  style: TextStyle(
+                    color: barTextColor,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              // 切回文字输入
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _voiceBarMode = false),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Spacing.sm,
+                    vertical: Spacing.xs,
+                  ),
+                  child: Icon(
+                    Platform.isIOS
+                        ? CupertinoIcons.keyboard
+                        : Icons.keyboard_outlined,
+                    color: barTextColor.withValues(alpha: Alpha.strong),
+                    size: conduitScaledIconExtent(context, IconSize.medium),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   // --- 致学超脑AI：全局长按语音（PTT）---
