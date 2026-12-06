@@ -1,0 +1,118 @@
+name: Build iOS (超脑AI)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-ios:
+    name: Build unsigned iOS IPA
+    runs-on: macos-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+          persist-credentials: false
+
+      # Set Up Flutter and fetch the two path-dependency submodules side by side.
+      # openwebui-src/ and hermes-src/ are reference sources that no build step reads.
+      - name: Set Up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fetch third_party submodules
+        run: git submodule update --init --recursive --depth 1 third_party/katex third_party/mermaid
+
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Setup Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: ios/Pods
+          key: ${{ runner.os }}-pods-${{ hashFiles('ios/Podfile.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-pods-
+
+      - name: Generate code (app)
+        run: dart run build_runner build --delete-conflicting-outputs
+
+      - name: Generate code (packages and apps)
+        shell: bash
+        run: |
+          for dir in packages/* apps/*; do
+            if [ -f "$dir/pubspec.yaml" ] && grep -q '^  build_runner:' "$dir/pubspec.yaml"; then
+              echo "::group::build_runner in $dir"
+              (cd "$dir" && dart run build_runner build --delete-conflicting-outputs)
+              echo "::endgroup::"
+            fi
+          done
+
+      - name: Install CocoaPods
+        run: |
+          cd ios
+          pod install --verbose
+
+      - name: Cache Xcode DerivedData
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Developer/Xcode/DerivedData
+          key: ${{ runner.os }}-xcode-${{ hashFiles('ios/Podfile.lock', 'ios/Runner.xcodeproj/project.pbxproj', 'pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-xcode-
+
+      - name: Build iOS App (unsigned)
+        env:
+          XCODE_XCCONFIG_FILE: ${{ github.workspace }}/ios/Flutter/ArmOnly.xcconfig
+        run: flutter build ios --release --no-codesign
+
+      - name: Create branded IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          IPA_NAME="$(date +%m%d)_超脑AI.ipa"
+          echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
+          mkdir -p build/ios/ipa
+          cd build/ios/Release-iphoneos
+          rm -rf Payload
+          mkdir Payload
+          cp -r Runner.app Payload/
+          zip -q -r "../ipa/$IPA_NAME" Payload
+          ls -lh "../ipa/$IPA_NAME"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iOS-超脑AI-unsigned
+          path: build/ios/ipa/*.ipa
+          if-no-files-found: error
+
+      - name: Upload IPA to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="poc-ios-$(date +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" "build/ios/ipa/${IPA_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "超脑AI unsigned IPA (${IPA_NAME})" \
+            --notes "PoC unsigned iOS IPA. Built from Conduit with 超脑AI branding." \
+            --target "${GITHUB_SHA}"
