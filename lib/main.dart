@@ -2,6 +2,12 @@ import 'dart:async';
 import 'dart:developer' as developer;
 
 import 'package:conduit_core/conduit_core.dart';
+import 'package:conduit_core/features/chat/server_speech/server_speech_providers.dart'
+    show serverSpeechProviderFor, serverSpeechProviderProvider;
+import 'package:conduit_core/providers/app_providers.dart'
+    show selectedModelProvider;
+import 'features/chat/services/emotional_server_speech.dart'
+    show EmotionalServerSpeech;
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart'
@@ -371,6 +377,15 @@ void main() {
 
       final providerContainer = ProviderContainer(
         overrides: [
+          // 致学超脑AI：Edge TTS（小智）包装原服务端语音；失败自动降级。
+          serverSpeechProviderProvider.overrideWith((ref) {
+            final base = serverSpeechProviderFor(
+              ref.watch,
+              ref.watch(selectedModelProvider),
+            );
+            if (base == null) return null;
+            return EmotionalServerSpeech(base);
+          }),
           // Host ports. `lib/core` declares these without a value so it
           // stays free of Flutter plugins; each host binds its own.
           databaseOpenerProvider.overrideWithValue(
