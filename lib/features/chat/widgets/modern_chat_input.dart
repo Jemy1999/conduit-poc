@@ -93,6 +93,8 @@ import 'package:conduit_core/services/settings_service.dart';
 import 'package:conduit_core/utils/debug_logger.dart';
 
 import '../../chat/services/voice_input_service.dart';
+import '../../chat/services/voice_transcript_corrector.dart';
+import 'press_to_talk_overlay.dart';
 
 import 'package:conduit_core/models/knowledge_base.dart';
 import 'package:conduit_core/models/knowledge_base_file.dart';
@@ -697,6 +699,15 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   StreamSubscription<IosKeyboardAttachmentEvent>?
   _keyboardAttachmentSubscription;
   VoiceInputService? _voiceService;
+  // 致学超脑AI：全局长按语音（PTT）状态。与现有 tap 听写路径并存。
+  bool _pttActive = false;
+  bool _pttCanceling = false;
+  final StringBuffer _pttText = StringBuffer();
+  StreamSubscription<String>? _pttTextSub;
+  StreamSubscription<int>? _pttIntensitySub;
+  OverlayEntry? _pttOverlayEntry;
+  double _pttAmplitude = 0.0;
+  static const _voiceTranscriptCorrector = VoiceTranscriptCorrector();
   StreamSubscription<void>? _textSub;
   Timer? _contextSuggestionDebounce;
   Timer? _skillSuggestionDebounce;
@@ -894,6 +905,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     _focusNode.dispose();
     _pendingFocus = false;
     _voiceStreamSubscription?.cancel();
+    _pttTextSub?.cancel();
+    _pttIntensitySub?.cancel();
+    _pttOverlayEntry?.remove();
+    _pttOverlayEntry = null;
     _transcribingListenable?.removeListener(_handleTranscribingChanged);
     if (!kIsWeb && Platform.isIOS) {
       IosNativePasteService.instance.unregisterHandler(
@@ -4513,7 +4528,7 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     // view here forces UIKit to allocate a fresh IOSurface for the same glass
     // material, which is substantially more expensive than swapping only the
     // Flutter-owned foreground content.
-    final Widget shell = _wrapIosSurfaceShadow(
+    Widget shell = _wrapIosSurfaceShadow(
       _buildComposerShell(
         key: const ValueKey('composer-native-shell'),
         borderRadius: shellRadius,
@@ -4521,6 +4536,22 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         child: shellContent,
       ),
       borderRadius: shellRadius,
+    );
+    // 致学超脑AI：在输入容器外层挂全局长按手势（与现有 tap 听写并存）。
+    shell = Listener(
+      onPointerDown: (_) {
+        // 长按由 GestureDetector 识别；此处仅记录，不抢 tap。
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onLongPressStart: (details) => unawaited(_startPtt()),
+        onLongPressMoveUpdate: (details) => _movePtt(
+          details.offsetFromOrigin.dy,
+        ),
+        onLongPressEnd: (details) => unawaited(_endPtt()),
+        onLongPressCancel: () => _finishPtt(cancel: true),
+        child: shell,
+      ),
     );
 
     // Wrap with padding for floating effect, accounting for safe area
@@ -6197,6 +6228,125 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         });
       }
     }
+  }
+
+  // --- 致学超脑AI：全局长按语音（PTT）---
+  /// 长按开始：启动录音 + 弹出面板 + 订阅最终文本与声波强度。
+  Future<void> _startPtt() async {
+    if (!widget.enabled || _pttActive) return;
+    _pttActive = true;
+    _pttCanceling = false;
+    _pttText.clear();
+    _pttAmplitude = 0.0;
+    _showPttOverlay();
+    try {
+      final service = _voiceInputService;
+      if (!await service.initialize(forceLocalStt: false)) {
+        _finishPtt(cancel: true);
+        _showVoiceUnavailable('语音输入不可用');
+        return;
+      }
+      final stream = await service.beginListening();
+      _pttTextSub?.cancel();
+      _pttTextSub = stream.listen((chunk) {
+        if (chunk.isNotEmpty) {
+          _pttText.write(chunk);
+        }
+      });
+      _pttIntensitySub?.cancel();
+      _pttIntensitySub = service.intensityStream.listen((level) {
+        if (!mounted) return;
+        final next = (level / 100.0).clamp(0.0, 1.0).toDouble();
+        if ((next - _pttAmplitude).abs() > 0.05) {
+          setState(() => _pttAmplitude = next);
+          _refreshPttOverlay();
+        }
+      });
+    } catch (_) {
+      _finishPtt(cancel: true);
+      _showVoiceUnavailable('语音输入启动失败');
+    }
+  }
+
+  /// 上滑超过阈值进入取消态；下滑回到发送态。
+  void _movePtt(double dy) {
+    if (!_pttActive) return;
+    final canceling = dy < -80;
+    if (canceling != _pttCanceling) {
+      setState(() => _pttCanceling = canceling);
+      _refreshPttOverlay();
+    }
+  }
+
+  /// 松手：未取消则停止录音、纠错后直接发送；取消则丢弃。
+  Future<void> _endPtt() async {
+    if (!_pttActive) return;
+    final cancel = _pttCanceling;
+    final service = _voiceService;
+    if (!cancel) {
+      try {
+        await service?.stopListening();
+      } catch (_) {}
+      // 等待最终文本落定（云端 STT 在 stop 后回传）。
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+    }
+    final raw = _pttText.toString();
+    _finishPtt(cancel: cancel);
+    if (cancel || raw.trim().isEmpty || !mounted) return;
+    final corrected = _voiceTranscriptCorrector.correct(raw);
+    if (corrected.isEmpty) return;
+    // 直接发送：写入控制器后走现有发送链路，不进入编辑回填态。
+    _controller.text = corrected;
+    _focusNode.unfocus();
+    _sendMessage();
+  }
+
+  /// 清理 PTT 状态与面板。
+  void _finishPtt({required bool cancel}) {
+    if (cancel) {
+      _pttTextSub?.cancel();
+      _pttTextSub = null;
+      final voice = _voiceService;
+      if (voice != null) {
+        unawaited(voice.stopListening().catchError((Object _) {}));
+      }
+    }
+    _pttTextSub?.cancel();
+    _pttIntensitySub?.cancel();
+    _pttTextSub = null;
+    _pttIntensitySub = null;
+    _pttOverlayEntry?.remove();
+    _pttOverlayEntry = null;
+    if (mounted) {
+      setState(() {
+        _pttActive = false;
+        _pttCanceling = false;
+        _pttAmplitude = 0.0;
+      });
+    } else {
+      _pttActive = false;
+      _pttCanceling = false;
+    }
+  }
+
+  /// 在根 Overlay 上显示蓝色语音面板，不打断 composer 布局。
+  void _showPttOverlay() {
+    _pttOverlayEntry?.remove();
+    final entry = OverlayEntry(
+      builder: (context) => PressToTalkOverlay(
+        canceling: _pttCanceling,
+        amplitude: _pttAmplitude,
+        stateLabel: _pttCanceling ? '松开取消' : '正在聆听...',
+      ),
+    );
+    _pttOverlayEntry = entry;
+    Overlay.of(context, rootOverlay: true).insert(entry);
+  }
+
+  /// 面板状态变化时重建 overlay。
+  void _refreshPttOverlay() {
+    if (!_pttActive) return;
+    _pttOverlayEntry?.markNeedsBuild();
   }
 
   Future<void> _stopVoice() async {
