@@ -1,6 +1,6 @@
 {
   "@@locale": "en",
-  "appTitle": "Conduit",
+  "appTitle": "致学超脑AI",
   "@appTitle": {
     "description": "Application name displayed in the app and OS UI."
   },
@@ -134,11 +134,11 @@
   "@account": {
     "description": "Section header for account-related options."
   },
-  "supportConduit": "Support Conduit",
+  "supportConduit": "关于致学科技",
   "@supportConduit": {
     "description": "Section header inviting the user to financially support the project."
   },
-  "supportConduitSubtitle": "Keep Conduit independent by funding ongoing development.",
+  "supportConduitSubtitle": "致学科技，用心做好每一个产品。",
   "@supportConduitSubtitle": {
     "description": "Subtitle explaining why donations are helpful."
   },
@@ -897,7 +897,7 @@
   "@voiceCallErrorHelp": {
     "description": "Guidance shown when the voice call encounters an error."
   },
-  "messageHintText": "Ask Conduit",
+  "messageHintText": "发消息或按住说话...",
   "@messageHintText": {
     "description": "Short placeholder text in the message input."
   },
@@ -1740,7 +1740,7 @@
   "@currentlyUsingLightTheme": {
     "description": "Status text indicating light theme is active."
   },
-  "aboutConduit": "About Conduit",
+  "aboutConduit": "关于致学超脑AI",
   "@aboutConduit": {
     "description": "Dialog title for app information."
   },
