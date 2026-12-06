@@ -175,7 +175,7 @@
   "@releaseNotesLearnMore": {
     "description": "Prompt shown beneath the release announcement banner title."
   },
-  "releaseNotesReviewButton": "Review Conduit",
+  "releaseNotesReviewButton": "Review 致学超脑AI",
   "@releaseNotesReviewButton": {
     "description": "Button opening the app store review/listing page."
   },
@@ -897,7 +897,7 @@
   "@voiceCallErrorHelp": {
     "description": "Guidance shown when the voice call encounters an error."
   },
-  "messageHintText": "发消息或按住说话...",
+  "messageHintText": "Message or hold to speak...",
   "@messageHintText": {
     "description": "Short placeholder text in the message input."
   },
@@ -1345,7 +1345,7 @@
   "@aboutApp": {
     "description": "Settings tile title to view app information."
   },
-  "aboutAppSubtitle": "Version and links",
+  "aboutAppSubtitle": "致学超脑AI info and links",
   "@aboutAppSubtitle": {
     "description": "Subtitle/description for the About section."
   },
@@ -4313,7 +4313,7 @@
   "@inactiveStatus": {
     "description": "Label for an inactive account status."
   },
-  "appInformation": "Conduit App",
+  "appInformation": "致学超脑AI App",
   "@appInformation": {
     "description": "Heading for local app information."
   },
@@ -6809,7 +6809,7 @@
     "description": "Maximum Ollama thinking level."
   },
   "releaseNotesSupportPromptHeading": "Enjoying Conduit?",
-  "releaseNotesSupportPromptMessage": "A short review helps more people find Conduit. A small tip helps me keep building it. Either one means a lot.",
+  "releaseNotesSupportPromptMessage": "A short review helps more people find 致学超脑AI. Thank you for your support.",
   "@releaseNotesSupportPromptHeading": {
     "description": "Heading above the combined review and donation actions in release notes."
   },
@@ -7733,7 +7733,7 @@
   "@voiceCallExpand": {
     "description": "Accessibility label for the button that opens the minimized voice call pill back into the full panel."
   },
-  "askConduitAction": "Ask Conduit",
+  "askConduitAction": "Ask 致学超脑AI",
   "@askConduitAction": {"description":"Long-press menu action that puts the selected answer text into the chat composer to ask about it."},
   "voiceCallStartTimeout": "Starting the voice call took too long. Try again.",
   "@voiceCallStartTimeout": {"description": "Error shown when starting a voice call takes too long."},
@@ -9893,7 +9893,7 @@
   "@composerAttachUploads": {
     "description": "Attachment panel tile and sheet title for files already uploaded to the server, as opposed to \"Files\", which picks a file from the device. Keep it to one short word if possible."
   },
-  "supportConduitFooter": "Conduit is free and open source. Your support helps keep it that way.",
+  "supportConduitFooter": "Presented by 致学科技. Your support means everything.",
   "@supportConduitFooter": {
     "description": "Footer under the About and support rows at the end of Settings, saying why the support rows are there."
   },
