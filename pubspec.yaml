@@ -24,6 +24,8 @@ workspace:
   - apps/daemon
 
 dependencies:
+  # 致学超脑AI：免费 neural 情感语音（小智），无需 API key，支持 iOS/Android。
+  edge_tts: ^0.1.5
   flutter:
     sdk: flutter
   flutter_localizations:
