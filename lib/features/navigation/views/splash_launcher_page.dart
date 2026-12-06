@@ -5,7 +5,7 @@ import '../../../shared/widgets/platform_ui/platform_ui.dart';
 import '../../../shared/theme/theme_extensions.dart';
 import '../../../shared/widgets/adaptive_route_shell.dart';
 
-/// PoC splash/waiting page with 超脑AI branding.
+/// 致学超脑AI 启动等待页。
 class SplashLauncherPage extends StatefulWidget {
   const SplashLauncherPage({super.key});
 
@@ -21,8 +21,6 @@ class _SplashLauncherPageState extends State<SplashLauncherPage> {
     super.didChangeDependencies();
     if (_didPrecacheMarks) return;
     _didPrecacheMarks = true;
-    precacheImage(const AssetImage('assets/icons/open_webui.png'), context);
-    precacheImage(const AssetImage('assets/icons/hermes_agent.png'), context);
     precacheImage(const AssetImage('assets/icons/chaonao_ai.png'), context);
   }
 
@@ -41,9 +39,9 @@ class _SplashLauncherPageState extends State<SplashLauncherPage> {
             ),
             const SizedBox(height: 24),
             const Text(
-              '智竹超脑AI',
+              '致学超脑AI',
               style: TextStyle(
-                fontSize: 26,
+                fontSize: 32,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 1.5,
               ),
@@ -51,8 +49,8 @@ class _SplashLauncherPageState extends State<SplashLauncherPage> {
             ),
             const SizedBox(height: 10),
             const Text(
-              'Bamboo Agent ‧ v0.13.3',
-              style: TextStyle(fontSize: 14, letterSpacing: 0.6),
+              '致学科技',
+              style: TextStyle(fontSize: 18, letterSpacing: 0.8),
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 28),
