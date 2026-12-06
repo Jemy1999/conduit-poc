@@ -163,10 +163,10 @@ NativeSheetDetailConfig buildNativeReleaseNotesDetail(
           url: reviewUrl,
         ),
         NativeSheetItemConfig(
-          id: 'release-notes-support',
-          title: l10n.buyMeACoffeeTitle,
-          sfSymbol: 'gift',
-          url: supportUrl,
+          id: 'about-zhixue-tech',
+          title: '致学科技 · Jemy Tao',
+          sfSymbol: 'info.circle',
+          url: 'https://openwebui.dev.aishangxue.site:60443/',
         ),
       ],
     ),
@@ -1078,16 +1078,10 @@ const nativeLibreChatSignOutActionId = 'account-librechat-sign-out';
 /// The donation rows at the bottom of the native Settings root.
 List<NativeSheetItemConfig> buildNativeSupportItems(AppLocalizations l10n) => [
   NativeSheetItemConfig(
-    id: 'buy-me-a-coffee',
-    title: l10n.buyMeACoffeeTitle,
-    sfSymbol: 'gift',
-    url: buyMeACoffeeUrl,
-  ),
-  NativeSheetItemConfig(
-    id: 'github-sponsors',
-    title: l10n.githubSponsorsTitle,
-    sfSymbol: 'heart',
-    url: githubSponsorsUrl,
+    id: 'about-zhixue',
+    title: '致学科技',
+    sfSymbol: 'info.circle',
+    url: 'https://openwebui.dev.aishangxue.site:60443/',
   ),
 ];
 
