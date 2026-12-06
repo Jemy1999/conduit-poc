@@ -1096,8 +1096,8 @@
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = NO;
-				APP_GROUP_ID = group.app.cogwheel.conduit.x2662v5dt2.debug;
-				APP_URL_SCHEME = "conduit-debug";
+				APP_GROUP_ID = group.com.aishangxue.chaonaoai.x2662v5dt2.debug;
+				APP_URL_SCHEME = "chaonaoai-debug";
 				APS_ENVIRONMENT = development;
 				ASSETCATALOG_COMPILER_APPICON_NAME = "AppIcon-Debug";
 				CLANG_ENABLE_MODULES = YES;
@@ -1124,7 +1124,7 @@
 					"-lc++",
 					"-Wl,-u,_OrtGetApiBase",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.cogwheel.conduit.debug;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai.debug;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				STRIP_INSTALLED_PRODUCT = YES;
@@ -1144,7 +1144,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.cogwheel.conduit.RunnerTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -1162,7 +1162,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.cogwheel.conduit.RunnerTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Runner.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Runner";
@@ -1178,7 +1178,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = app.cogwheel.conduit.RunnerTests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Runner.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Runner";
@@ -1190,7 +1190,7 @@
 			baseConfigurationReference = C071A11CC4D0ABEE7C4B9101 /* NotificationService.profile.xcconfig */;
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = NO;
-				APP_GROUP_ID = group.app.cogwheel.conduit.x2662v5dt2.debug;
+				APP_GROUP_ID = group.com.aishangxue.chaonaoai.x2662v5dt2.debug;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
 				CLANG_ENABLE_OBJC_WEAK = YES;
@@ -1218,7 +1218,7 @@
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
 				MTL_FAST_MATH = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = app.cogwheel.conduit.debug.NotificationService;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai.debug.NotificationService;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -1343,8 +1343,8 @@
 			baseConfigurationReference = 9740EEB21CF90195004384FC /* Debug.xcconfig */;
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = NO;
-				APP_GROUP_ID = group.app.cogwheel.conduit.x2662v5dt2.debug;
-				APP_URL_SCHEME = "conduit-debug";
+				APP_GROUP_ID = group.com.aishangxue.chaonaoai.x2662v5dt2.debug;
+				APP_URL_SCHEME = "chaonaoai-debug";
 				APS_ENVIRONMENT = development;
 				ASSETCATALOG_COMPILER_APPICON_NAME = "AppIcon-Debug";
 				CLANG_ENABLE_MODULES = YES;
@@ -1368,7 +1368,7 @@
 					"-ObjC",
 					"-lc++",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.cogwheel.conduit.debug;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai.debug;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				STRIP_STYLE = "non-global";
@@ -1385,8 +1385,8 @@
 			baseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = NO;
-				APP_GROUP_ID = group.app.cogwheel.conduit;
-				APP_URL_SCHEME = conduit;
+				APP_GROUP_ID = group.com.aishangxue.chaonaoai;
+				APP_URL_SCHEME = chaonaoai;
 				APS_ENVIRONMENT = production;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
@@ -1413,7 +1413,7 @@
 					"-lc++",
 					"-Wl,-u,_OrtGetApiBase",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.cogwheel.conduit;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				STRIP_INSTALLED_PRODUCT = YES;
@@ -1429,7 +1429,7 @@
 			baseConfigurationReference = E536BB32010750795CF717F1 /* NotificationService.debug.xcconfig */;
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = NO;
-				APP_GROUP_ID = group.app.cogwheel.conduit.x2662v5dt2.debug;
+				APP_GROUP_ID = group.com.aishangxue.chaonaoai.x2662v5dt2.debug;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
 				CLANG_ENABLE_OBJC_WEAK = YES;
@@ -1458,7 +1458,7 @@
 				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = app.cogwheel.conduit.debug.NotificationService;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai.debug.NotificationService;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
@@ -1473,8 +1473,8 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = D2A0B3012F5E4D6C7B8A9012 /* ConduitWidget.xcconfig */;
 			buildSettings = {
-				APP_GROUP_ID = group.app.cogwheel.conduit.x2662v5dt2.debug;
-				APP_URL_SCHEME = "conduit-debug";
+				APP_GROUP_ID = group.com.aishangxue.chaonaoai.x2662v5dt2.debug;
+				APP_URL_SCHEME = "chaonaoai-debug";
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
@@ -1504,7 +1504,7 @@
 				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = app.cogwheel.conduit.debug.ConduitWidget;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai.debug.ConduitWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -1522,8 +1522,8 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = D2A0B3012F5E4D6C7B8A9012 /* ConduitWidget.xcconfig */;
 			buildSettings = {
-				APP_GROUP_ID = group.app.cogwheel.conduit;
-				APP_URL_SCHEME = conduit;
+				APP_GROUP_ID = group.com.aishangxue.chaonaoai;
+				APP_URL_SCHEME = chaonaoai;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
@@ -1552,7 +1552,7 @@
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
 				MTL_FAST_MATH = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = app.cogwheel.conduit.ConduitWidget;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai.ConduitWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -1568,8 +1568,8 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = D2A0B3012F5E4D6C7B8A9012 /* ConduitWidget.xcconfig */;
 			buildSettings = {
-				APP_GROUP_ID = group.app.cogwheel.conduit.x2662v5dt2.debug;
-				APP_URL_SCHEME = "conduit-debug";
+				APP_GROUP_ID = group.com.aishangxue.chaonaoai.x2662v5dt2.debug;
+				APP_URL_SCHEME = "chaonaoai-debug";
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
@@ -1598,7 +1598,7 @@
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
 				MTL_FAST_MATH = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = app.cogwheel.conduit.debug.ConduitWidget;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai.debug.ConduitWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -1615,8 +1615,8 @@
 			baseConfigurationReference = D2A0B3022F5E4D6C7B8A9012 /* ShareExtension.debug.xcconfig */;
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = NO;
-				APP_GROUP_ID = group.app.cogwheel.conduit.x2662v5dt2.debug;
-				APP_URL_SCHEME = "conduit-debug";
+				APP_GROUP_ID = group.com.aishangxue.chaonaoai.x2662v5dt2.debug;
+				APP_URL_SCHEME = "chaonaoai-debug";
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
 				CLANG_ENABLE_OBJC_WEAK = YES;
@@ -1645,7 +1645,7 @@
 				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = app.cogwheel.conduit.debug.ShareExtension;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai.debug.ShareExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
@@ -1661,8 +1661,8 @@
 			baseConfigurationReference = D2A0B3032F5E4D6C7B8A9012 /* ShareExtension.release.xcconfig */;
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = NO;
-				APP_GROUP_ID = group.app.cogwheel.conduit;
-				APP_URL_SCHEME = conduit;
+				APP_GROUP_ID = group.com.aishangxue.chaonaoai;
+				APP_URL_SCHEME = chaonaoai;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
 				CLANG_ENABLE_OBJC_WEAK = YES;
@@ -1690,7 +1690,7 @@
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
 				MTL_FAST_MATH = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = app.cogwheel.conduit.ShareExtension;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai.ShareExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -1704,8 +1704,8 @@
 			baseConfigurationReference = D2A0B3042F5E4D6C7B8A9012 /* ShareExtension.profile.xcconfig */;
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = NO;
-				APP_GROUP_ID = group.app.cogwheel.conduit.x2662v5dt2.debug;
-				APP_URL_SCHEME = "conduit-debug";
+				APP_GROUP_ID = group.com.aishangxue.chaonaoai.x2662v5dt2.debug;
+				APP_URL_SCHEME = "chaonaoai-debug";
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
 				CLANG_ENABLE_OBJC_WEAK = YES;
@@ -1733,7 +1733,7 @@
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
 				MTL_FAST_MATH = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = app.cogwheel.conduit.debug.ShareExtension;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai.debug.ShareExtension;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -1747,7 +1747,7 @@
 			baseConfigurationReference = 0F5EA9DE8742E2062235D887 /* NotificationService.release.xcconfig */;
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = NO;
-				APP_GROUP_ID = group.app.cogwheel.conduit;
+				APP_GROUP_ID = group.com.aishangxue.chaonaoai;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
 				CLANG_ENABLE_OBJC_WEAK = YES;
@@ -1775,7 +1775,7 @@
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MARKETING_VERSION = "$(FLUTTER_BUILD_NAME)";
 				MTL_FAST_MATH = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = app.cogwheel.conduit.NotificationService;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aishangxue.chaonaoai.NotificationService;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
