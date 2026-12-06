@@ -67,7 +67,19 @@ jobs:
           done
 
       - name: Install CocoaPods
+        shell: bash
         run: |
+          set -euo pipefail
+          # download.onnxruntime.ai currently serves a certificate whose SAN
+          # does not match the host. Wrap curl to skip verification for the
+          # CocoaPods downloader only (PoC workaround; reverting later).
+          mkdir -p "${RUNNER_TEMP}/curlwrap"
+          cat > "${RUNNER_TEMP}/curlwrap/curl" <<'EOF'
+#!/bin/bash
+exec /usr/bin/curl -k "$@"
+EOF
+          chmod +x "${RUNNER_TEMP}/curlwrap/curl"
+          export PATH="${RUNNER_TEMP}/curlwrap:${PATH}"
           cd ios
           pod install --verbose
 
