@@ -1,6 +1,6 @@
 {
   "@@locale": "zh",
-  "appTitle": "Conduit",
+  "appTitle": "致学超脑AI",
   "serverIncompatibleTitle": "不支持该服务器",
   "serverIncompatibleMessage": "此服务器运行的 Open WebUI 版本为 {serverVersion}，高于本应用支持的版本（最高 {maxVersion}）。",
   "serverIncompatibleResolution": "若要继续，请将服务器降级到 {maxVersion} 或更早版本，或等待新增支持的应用更新。",
@@ -23,11 +23,11 @@
     "description": "当无法访问服务器时解释可用操作的副标题"
   },
   "account": "账户",
-  "supportConduit": "支持 Conduit",
-  "supportConduitSubtitle": "通过资助持续开发来保持 Conduit 的独立性。",
+  "supportConduit": "关于致学科技",
+  "supportConduitSubtitle": "致学科技，用心做好每一个产品。",
   "githubSponsorsTitle": "GitHub 赞助",
   "githubSponsorsSubtitle": "成为定期赞助者以资助路线图项目。",
-  "buyMeACoffeeTitle": "Buy Me a Coffee",
+  "buyMeACoffeeTitle": "关于致学科技",
   "buyMeACoffeeSubtitle": "一次性捐赠以表达感谢。",
   "releaseNotesTitle": "新变化",
   "releaseNotesAnnouncementTitle": "{version} 新变化",
@@ -358,7 +358,7 @@
   "themeLight": "浅色",
   "currentlyUsingDarkTheme": "当前使用深色主题",
   "currentlyUsingLightTheme": "当前使用浅色主题",
-  "aboutConduit": "关于 Conduit",
+  "aboutConduit": "关于致学超脑AI",
   "versionLabel": "版本：{version}（{build}）",
   "@versionLabel": {
     "placeholders": {
