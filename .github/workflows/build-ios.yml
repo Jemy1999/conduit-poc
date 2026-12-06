@@ -74,10 +74,7 @@ jobs:
           # does not match the host. Wrap curl to skip verification for the
           # CocoaPods downloader only (PoC workaround; reverting later).
           mkdir -p "${RUNNER_TEMP}/curlwrap"
-          cat > "${RUNNER_TEMP}/curlwrap/curl" <<'EOF'
-#!/bin/bash
-exec /usr/bin/curl -k "$@"
-EOF
+          printf '%s\n' '#!/bin/bash' 'exec /usr/bin/curl -k "$@"' > "${RUNNER_TEMP}/curlwrap/curl"
           chmod +x "${RUNNER_TEMP}/curlwrap/curl"
           export PATH="${RUNNER_TEMP}/curlwrap:${PATH}"
           cd ios
