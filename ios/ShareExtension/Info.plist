@@ -16,19 +16,10 @@
             <array>
                 <string>INSendMessageIntent</string>
             </array>
+            <!-- 问题7：使用谓词规则覆盖微信/WPS 只声明 public.item 或
+                 具体文档类型的文件；原字典规则会让这类分享根本不出现在菜单。 -->
             <key>NSExtensionActivationRule</key>
-            <dict>
-                <key>NSExtensionActivationSupportsImageWithMaxCount</key>
-                <integer>6</integer>
-                <key>NSExtensionActivationSupportsMovieWithMaxCount</key>
-                <integer>6</integer>
-                <key>NSExtensionActivationSupportsWebURLWithMaxCount</key>
-                <integer>6</integer>
-                <key>NSExtensionActivationSupportsText</key>
-                <true/>
-                <key>NSExtensionActivationSupportsFileWithMaxCount</key>
-                <integer>6</integer>
-            </dict>
+            <string>SUBQUERY(extensionItems, $extensionItem, SUBQUERY($extensionItem.attachments, $attachment, (ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO &quot;public.file-url&quot;) OR (ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO &quot;public.data&quot;) OR (ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO &quot;public.item&quot;) OR (ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO &quot;public.text&quot;) OR (ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO &quot;public.image&quot;) OR (ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO &quot;public.movie&quot;) OR (ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO &quot;public.url&quot;)).@count &gt; 0).@count &gt; 0</string>
 	    <key>PHSupportedMediaTypes</key>
 	    <array>
 	        <string>Video</string>

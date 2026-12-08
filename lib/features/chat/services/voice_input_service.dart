@@ -21,6 +21,7 @@ import 'package:conduit_core/services/settings_service.dart';
 import 'package:conduit_core/utils/debug_logger.dart';
 
 import 'native_stt_service.dart';
+import 'voice_transcript_corrector.dart';
 
 import 'package:conduit_core/features/chat/services/server_vad_recorder.dart';
 
@@ -51,6 +52,9 @@ class VoiceInputRecording {
 }
 
 class VoiceInputService implements VoiceModeInput {
+  // 问题3：所有识别链路（本机 / 云端 / VAD）都经过同一纠错器，且结果整段替换。
+  static const VoiceTranscriptCorrector _transcriptCorrector =
+      VoiceTranscriptCorrector();
   static const int _vadSampleRate = 16000;
   static const int _vadFrameSamples = 512;
   static const int _minVadRedemptionFrames = 4;
@@ -639,8 +643,15 @@ class VoiceInputService implements VoiceModeInput {
   }
 
   void _handleNativeSttResult(String text, bool isFinal) {
+    // 问题3：本机 STT 的 partial/final 都是累积全文，纠错后整段替换，
+    // 绝不拼接；相同文本不重复投递，避免 UI 端出现重复乱码。
+    final corrected = _transcriptCorrector.correct(text);
+    if (corrected == _currentText) {
+      if (isFinal) _receivedFinalResult = true;
+      return;
+    }
     final prevLen = _currentText.length;
-    _currentText = text;
+    _currentText = corrected;
     if (_currentText.isNotEmpty) {
       _textStreamController?.add(_currentText);
       _transcriptEventController?.add(
@@ -1416,8 +1427,10 @@ class VoiceInputService implements VoiceModeInput {
         language: _languageForServer(),
       );
 
-      if (transcript.trim().isNotEmpty) {
-        _currentText = transcript.trim();
+      // 问题3：云端 STT / VAD 分段结果统一纠错后整段替换，不向上一段追加。
+      final corrected = _transcriptCorrector.correct(transcript);
+      if (corrected.isNotEmpty) {
+        _currentText = corrected;
         _completedTranscriptIsSendable = true;
         _textStreamController?.add(_currentText);
         _transcriptEventController?.add(

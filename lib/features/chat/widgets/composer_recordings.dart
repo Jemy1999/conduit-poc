@@ -15,6 +15,8 @@ import '../../../shared/widgets/platform_ui/platform_ui.dart';
 import '../../../shared/widgets/platform_ui/vocabulary.dart';
 import '../providers/composer_draft_provider.dart';
 import '../services/native_stt_service.dart';
+// 问题3：已保存录音的重新转写同样经过品牌/术语纠错。
+import '../services/voice_transcript_corrector.dart';
 
 final composerRecordingsProvider = StreamProvider.autoDispose
     .family<List<ComposerRecording>, ComposerDraftContext>((ref, owner) {
@@ -198,9 +200,10 @@ class _ComposerRecordingsState extends ConsumerState<ComposerRecordings> {
           language: language,
         );
       }
-      if (text.trim().isEmpty) throw StateError('Empty transcription');
+      final corrected = const VoiceTranscriptCorrector().correct(text);
+      if (corrected.isEmpty) throw StateError('Empty transcription');
       if (_ownsInput && generation == _transcriptionGeneration) {
-        widget.onInsert(text.trim());
+        widget.onInsert(corrected);
       }
     } catch (_) {
       if (_ownsInput && generation == _transcriptionGeneration) {

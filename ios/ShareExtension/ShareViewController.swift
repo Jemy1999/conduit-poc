@@ -482,8 +482,34 @@ final class ShareViewController: UIViewController {
       }
       guard loadDeadline.isActive else { return }
       guard let url, url.isFileURL else {
-        recordFileBackedLoadError(error)
-        completion()
+        // 问题7：微信/WPS 有时只提供 data 表示而不给可读的文件 URL。
+        // 直接读字节并落盘，避免附件被静默丢弃。
+        task.provider.loadDataRepresentation(
+          forTypeIdentifier: UTType.data.identifier
+        ) { [weak self] data, dataError in
+          guard let self else {
+            completion()
+            return
+          }
+          guard loadDeadline.isActive else { return }
+          if let data {
+            let suggested = task.provider.suggestedName ?? "shared-file"
+            let ext = (suggested as NSString).pathExtension.isEmpty
+              ? "bin"
+              : (suggested as NSString).pathExtension
+            stageData(
+              data,
+              originalName: suggested,
+              fileExtension: ext,
+              type: task.supportedType.mediaType,
+              ordinal: task.ordinal
+            )
+            completion()
+            return
+          }
+          recordFileBackedLoadError(error ?? dataError)
+          completion()
+        }
         return
       }
       stageFile(
@@ -697,6 +723,19 @@ final class ShareViewController: UIViewController {
           registeredTypeIdentifiers: attachment.registeredTypeIdentifiers,
           conformingTo: .data
         ) ?? dataIdentifier
+      )
+    }
+
+    // 问题7：微信/WPS 有时只声明 public.item（或只给文件 URL），
+    // 若不在最后兜底，附件会被静默跳过，用户看到「点了没反应」。
+    let itemIdentifier = UTType.item.identifier
+    if attachment.hasItemConformingToTypeIdentifier(itemIdentifier) {
+      return SupportedShareType(
+        mediaType: .file,
+        itemTypeIdentifier: nativeShareContentTypeIdentifier(
+          registeredTypeIdentifiers: attachment.registeredTypeIdentifiers,
+          conformingTo: .data
+        ) ?? UTType.fileURL.identifier
       )
     }
 

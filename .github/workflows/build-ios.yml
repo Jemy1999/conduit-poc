@@ -108,7 +108,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          IPA_NAME="$(date +%m%d)_超脑AI.ipa"
+          APP_VERSION="$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)"
+          IPA_NAME="v${APP_VERSION}_$(date +%m%d)_致学超脑AI.ipa"
           echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
           mkdir -p build/ios/ipa
           cd build/ios/Release-iphoneos
@@ -121,7 +122,7 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iOS-超脑AI-unsigned
+          name: iOS-致学超脑AI-unsigned
           path: build/ios/ipa/*.ipa
           if-no-files-found: error
 

@@ -101,7 +101,8 @@ class ResponsiveDrawerLayoutState extends State<ResponsiveDrawerLayout>
     with SingleTickerProviderStateMixin
     implements SidebarDrawerController {
   // Matches Flutter's default Material drawer edge width.
-  static const double _kDrawerEdgeDragWidth = 20.0;
+  // 问题6：只从屏幕最左缘 24pt 内才允许触发打开抽屉。
+  static const double _kDrawerEdgeDragWidth = 24.0;
 
   /// Radius the pushed content's corners reach where the screen's is unknown.
   static const double _kPushedContentCornerRadius = 36.0;
@@ -205,8 +206,8 @@ class ResponsiveDrawerLayoutState extends State<ResponsiveDrawerLayout>
   double get _edgeWidth =>
       MediaQuery.of(context).size.width * widget.edgeFraction;
 
-  double get _drawerEdgeDragWidth =>
-      _kDrawerEdgeDragWidth + MediaQuery.paddingOf(context).left;
+  // 问题6：按物理屏幕左缘计算，不叠加安全区，避免手势区被放大。
+  double get _drawerEdgeDragWidth => _kDrawerEdgeDragWidth;
 
   double get _rawDrawerEdgeWidth =>
       _drawerEdgeDragWidth.clamp(0.0, _edgeWidth).toDouble();
@@ -239,15 +240,17 @@ class ResponsiveDrawerLayoutState extends State<ResponsiveDrawerLayout>
     WidgetsBinding.instance.hitTestInView(result, event.position, event.viewId);
     for (final hit in result.path) {
       final target = hit.target;
-      if (target is RenderHorizontalGestureExclusion &&
-          target.excludePrioritizedGestures) {
+      // 问题6：正在选择文字（RenderEditable）时一律不抢手势。
+      if (target is RenderEditable ||
+          (target is RenderHorizontalGestureExclusion &&
+              target.excludePrioritizedGestures)) {
         return false;
       }
     }
 
+    // 问题6：只允许从最左边缘起手；原来中间整片区域都会误触抽屉。
     final localPosition = renderObject.globalToLocal(event.position);
-    return localPosition.dx >= _rawDrawerEdgeWidth &&
-        localPosition.dx < _edgeWidth;
+    return localPosition.dx >= 0 && localPosition.dx < _rawDrawerEdgeWidth;
   }
 
   /// Returns whether the drawer is currently open.
@@ -492,11 +495,19 @@ class ResponsiveDrawerLayoutState extends State<ResponsiveDrawerLayout>
   void _endDrawerDragWithVelocity(double velocity) {
     final vx = velocity;
     final vMag = vx.abs();
-    final endpoint = vMag > 300.0
+    var endpoint = vMag > 300.0
         ? (vx > 0.0 ? _DrawerSettleEndpoint.open : _DrawerSettleEndpoint.closed)
         : (_controller.value >= widget.settleFraction
               ? _DrawerSettleEndpoint.open
               : _DrawerSettleEndpoint.closed);
+    // 问题6：从关闭态打开必须右滑超过屏宽 45%，短距离轻扫不再切换标签。
+    if (_dragStartControllerValue <= 0.001 &&
+        endpoint == _DrawerSettleEndpoint.open) {
+      final requiredDistance = MediaQuery.of(context).size.width * 0.45;
+      if (_dragCumulativeDelta < requiredDistance) {
+        endpoint = _DrawerSettleEndpoint.closed;
+      }
+    }
 
     _isDragging = false;
     if (_dragTerminalEndpoint == endpoint && _lastSettledEndpoint != endpoint) {
@@ -563,6 +574,8 @@ class ResponsiveDrawerLayoutState extends State<ResponsiveDrawerLayout>
     Widget child, {
     bool fromEdge = false,
   }) {
+    // 问题6：内容区不再挂打开抽屉手势，只有最左缘的窄条（fromEdge）保留。
+    if (!fromEdge) return child;
     return RawGestureDetector(
       behavior: HitTestBehavior.translucent,
       excludeFromSemantics: true,
@@ -606,7 +619,8 @@ class ResponsiveDrawerLayoutState extends State<ResponsiveDrawerLayout>
             ) {
               recognizer
                 ..minimumLocalX = -double.infinity
-                ..maximumLocalX = double.infinity
+                // 问题6：优先级手势也限制在最左缘。
+                ..maximumLocalX = _rawDrawerEdgeWidth
                 ..axisBias = _kEdgeOpenAxisBias
                 ..isPositionAllowed = _prioritizedDrawerGestureCanStart
                 ..onlyAcceptDragOnThreshold = true

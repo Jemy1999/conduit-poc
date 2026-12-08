@@ -82,13 +82,13 @@ class ConduitMarkdownStyle {
           fallback.copyWith(color: color);
     }
 
-    // Base body style used as the foundation for all text styles. Replies
-    // are long-form reading, so prose gets 17/24 leading instead of the 17/22
-    // UI body leading; the extra air keeps multi-line paragraphs scannable.
+    // 问题5：正文增大 1pt 并放宽行距到约 1.55（18/28），
+    // 长段落在 iPhone 上更易读、不吃力。
     final chatBody = AppTypography.chatMessageStyle;
-    final bodyFontSize = chatBody.fontSize ?? 17;
+    final bodyFontSize = (chatBody.fontSize ?? 17) + 1;
     final bodyStyle = chatBody.copyWith(
       color: theme.textPrimary,
+      fontSize: bodyFontSize,
       height: readingLineHeight / bodyFontSize,
     );
 
@@ -208,8 +208,8 @@ class ConduitMarkdownStyle {
     );
   }
 
-  /// Line height for reply prose (17/24).
-  static const double readingLineHeight = 24;
+  /// 问题5：正文行高 28pt，配合 18pt 字号约为 1.55 倍行距。
+  static const double readingLineHeight = 28;
 
   /// Inline code size relative to the surrounding text.
   static const double inlineCodeScale = 0.88;

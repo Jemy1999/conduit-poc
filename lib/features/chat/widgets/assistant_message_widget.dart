@@ -55,6 +55,15 @@ import 'image_gallery_scope.dart';
 import 'package:conduit/l10n/app_localizations.dart';
 
 import 'enhanced_attachment.dart';
+// 问题4：正文底部的可下载链接卡片。
+import 'downloadable_link_tile.dart';
+
+// 问题4：服务器技能入口（从后端拉取并在消息下方展示）。
+import 'package:conduit_core/features/chat/composer/composer_commands.dart'
+    show searchComposerSkills;
+import 'package:conduit_core/features/workspace/models/workspace_resources.dart'
+    show WorkspaceSkillSummary;
+import 'package:conduit_core/services/api_service.dart' show ApiService;
 
 import 'package:conduit/shared/widgets/chat_action_button.dart';
 
@@ -83,6 +92,7 @@ import 'package:conduit_core/features/chat/providers/chat_providers.dart'
         comparisonMergeProvider,
         stopComparisonAnswerProvider,
         chatComposerTextInsertionTargetId,
+        composerTextInsertionProvider,
         chatForkAvailabilityProvider,
         comparisonAnswerStopPermittedProvider,
         isChatStreamingProvider,
@@ -90,7 +100,11 @@ import 'package:conduit_core/features/chat/providers/chat_providers.dart'
         streamingContentProvider,
         chatMessagesProvider;
 import 'package:conduit_core/providers/app_providers.dart'
-    show activeConversationProvider, modelsProvider, selectedModelProvider;
+    show
+        activeConversationProvider,
+        apiServiceProvider,
+        modelsProvider,
+        selectedModelProvider;
 import 'package:conduit_core/models/model.dart' show Model;
 
 import '../../../shared/utils/external_link_launcher.dart';
@@ -226,6 +240,10 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   final _overflowButtonKey = GlobalKey();
   final _inlineShareButtonKey = GlobalKey();
+
+  /// 问题4：消息下方展示的服务器技能（后端未下发时点击「技能」再拉取）。
+  List<String> _visibleSkills = const <String>[];
+  bool _skillsLoading = false;
 
   /// Copy shows a checkmark, read as "Copied", for a moment after it runs.
   bool _showCopied = false;
@@ -368,6 +386,8 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
   @override
   void initState() {
     super.initState();
+    // 问题4：后端若在 metadata 里下发 skills，直接展示，无需再拉取。
+    _visibleSkills = _skillsFromMetadata(widget.message);
     _markdownLinkTapCallback = _handleMarkdownLinkTap;
     _markdownImageBuilder = _buildMarkdownImage;
     WidgetsBinding.instance.addObserver(this);
@@ -1416,14 +1436,6 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     final activeCodeExecutions = _resolveActiveCodeExecutions();
     final hasCodeExecutions = activeCodeExecutions.isNotEmpty;
     final bool showingVersion = _activeVersionIndex >= 0;
-    final activeFiles = showingVersion
-        ? widget.message.versions[_activeVersionIndex].files
-        : widget.message.files;
-    final shownFiles = displayedChatFiles(
-      showingVersion
-          ? widget.message.versions[_activeVersionIndex].output
-          : widget.message.output,
-    );
     final activeEmbeds = _resolveActiveEmbeds();
     final queuedCompletionAsync = ref.watch(
       queuedCompletionInfoForMessageProvider(_messageId),
@@ -1500,22 +1512,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Display attachments - prioritize files array over attachmentIds to avoid duplication
-                if (activeFiles != null && activeFiles.isNotEmpty) ...[
-                  _buildFilesFromArray(shownFiles),
-                  const SizedBox(height: Spacing.md),
-                ] else ...[
-                  if (widget.message.attachmentIds != null &&
-                      widget.message.attachmentIds!.isNotEmpty) ...[
-                    _buildAttachmentItems(),
-                    const SizedBox(height: Spacing.md),
-                  ],
-                  // Files the model showed come with the reply either way.
-                  if (shownFiles.isNotEmpty) ...[
-                    _buildFilesFromArray(shownFiles),
-                    const SizedBox(height: Spacing.md),
-                  ],
-                ],
+                // 问题4：附件与技能入口已移到正文最下面，见 _buildDownloadsSection。
 
                 if (activeEmbeds != null && activeEmbeds.isNotEmpty) ...[
                   _buildEmbedsFromArray(activeEmbeds),
@@ -1589,6 +1586,9 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
                           ),
                         )
                       : const SizedBox.shrink(),
+
+                // 问题4：可下载文件与服务器技能统一展示在正文最下面。
+                _buildDownloadsSection(),
 
                 // Version switcher moved inline with action buttons below
               ],
@@ -2223,6 +2223,200 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
           if (index > 0) const SizedBox(height: Spacing.sm),
           children[index],
         ],
+      ],
+    );
+  }
+
+  // ---- 问题4：正文底部「文件 + 技能」区块 ----
+
+  /// 兼容后端 `skills` 字段的几种常见形状。
+  static List<String> _skillsFromMetadata(Object? message) {
+    if (message is! ChatMessage) return const <String>[];
+    final raw = message.metadata?['skills'];
+    if (raw == null) return const <String>[];
+    final values = <String>[];
+    void addOne(Object? value) {
+      if (value is String && value.trim().isNotEmpty) {
+        values.add(value.trim());
+      } else if (value is Map) {
+        final name = value['name'] ?? value['title'];
+        addOne(name);
+      }
+    }
+
+    if (raw is String) {
+      for (final part in raw.split(RegExp(r'[,，]'))) {
+        addOne(part);
+      }
+    } else if (raw is Iterable) {
+      for (final item in raw) {
+        addOne(item);
+      }
+    }
+    return values.toList(growable: false);
+  }
+
+  /// 从正文 markdown 链接中找出可下载文件，兼容 Open WebUI 文件 URL。
+  List<({String name, String url})> _markdownDownloadLinks(String content) {
+    final pattern = RegExp(
+      r'\[([^\]]{1,120})\]\(((?:https?:\/\/|\/api\/v1\/files\/)[^)\s]+)\)',
+    );
+    final extensions = RegExp(
+      r'\.(pdf|docx?|xlsx?|pptx?|txt|md|csv|rtf|zip|tar|gz)(\?|$)',
+      caseSensitive: false,
+    );
+    final seen = <String>{};
+    final result = <({String name, String url})>[];
+    for (final match in pattern.allMatches(content)) {
+      final rawUrl = match.group(2)!;
+      if (!rawUrl.contains('/api/v1/files/') &&
+          !extensions.hasMatch(rawUrl)) {
+        continue;
+      }
+      if (!seen.add(rawUrl)) continue;
+      final api = ref.read(apiServiceProvider);
+      final url = rawUrl.startsWith('http')
+          ? rawUrl
+          : api is ApiService
+          ? Uri.parse(api.baseUrl).resolve(rawUrl).toString()
+          : rawUrl;
+      final name = match.group(1)!.trim();
+      result.add((name: name.isEmpty ? '下载文件' : name, url: url));
+    }
+    return result;
+  }
+
+  Future<void> _loadServerSkills() async {
+    if (_skillsLoading) return;
+    final api = ref.read(apiServiceProvider);
+    if (api is! ApiService || !mounted) return;
+    setState(() => _skillsLoading = true);
+    try {
+      final skills = await searchComposerSkills(api, query: '');
+      if (!mounted) return;
+      setState(
+        () => _visibleSkills = skills
+            .map((WorkspaceSkillSummary skill) => skill.name)
+            .toList(growable: false),
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(() => _visibleSkills = const <String>[]);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _skillsLoading = false);
+      }
+    }
+  }
+
+  void _applySkill(String name) {
+    ref.read(composerTextInsertionProvider.notifier).insert(
+      targetId: chatComposerTextInsertionTargetId,
+      text: '/$name ',
+    );
+  }
+
+  Widget _buildSkillsStrip() {
+    final theme = context.conduitTheme;
+    if (_visibleSkills.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _skillsLoading ? null : _loadServerSkills,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: theme.cardBackground,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: theme.cardBorder),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(Icons.auto_awesome_outlined,
+                    size: 16, color: theme.buttonPrimary),
+                const SizedBox(width: 8),
+                Text(
+                  _skillsLoading ? '正在获取技能…' : '技能',
+                  style: AppTypography.labelStyle.copyWith(
+                    color: theme.textPrimary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: <Widget>[
+        for (final skill in _visibleSkills)
+          GestureDetector(
+            onTap: () => _applySkill(skill),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: theme.buttonPrimary.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: theme.buttonPrimary.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Text(
+                skill,
+                style: AppTypography.labelMediumStyle.copyWith(
+                  color: theme.buttonPrimary,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 问题4：把附件与正文里的下载链接统一放在 AI 回复正文最下面。
+  Widget _buildDownloadsSection() {
+    final showingVersion = _activeVersionIndex >= 0;
+    final activeFiles = showingVersion
+        ? widget.message.versions[_activeVersionIndex].files
+        : widget.message.files;
+    final shownFiles = displayedChatFiles(
+      showingVersion
+          ? widget.message.versions[_activeVersionIndex].output
+          : widget.message.output,
+    );
+    final children = <Widget>[];
+
+    if (activeFiles != null && activeFiles.isNotEmpty) {
+      children.add(_buildFilesFromArray(shownFiles));
+    } else {
+      if (widget.message.attachmentIds != null &&
+          widget.message.attachmentIds!.isNotEmpty) {
+        children.add(_buildAttachmentItems());
+      }
+      if (shownFiles.isNotEmpty) {
+        children.add(_buildFilesFromArray(shownFiles));
+      }
+    }
+
+    for (final link in _markdownDownloadLinks(_displayedContent)) {
+      children.add(
+        DownloadableLinkTile(name: link.name, url: link.url),
+      );
+    }
+
+    children.add(_buildSkillsStrip());
+
+    if (children.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        const SizedBox(height: Spacing.sm),
+        ...children,
       ],
     );
   }

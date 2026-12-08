@@ -698,12 +698,16 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   bool _sendingDraft = false;
   ProviderSubscription<ComposerDraftContext>? _draftSubscription;
   StreamSubscription<String>? _voiceStreamSubscription;
+  // 问题3：听写流每次都是完整文本，记录上次结果避免重复写入草稿。
+  String _lastDictatedText = '';
   final Object _nativePasteHandlerOwner = Object();
   StreamSubscription<IosKeyboardAttachmentEvent>?
   _keyboardAttachmentSubscription;
   VoiceInputService? _voiceService;
   // 致学超脑AI：全局长按语音（PTT）状态。与现有 tap 听写路径并存。
   bool _pttActive = false;
+  // 问题1/3：语音条与外层输入容器都挂了长按手势，防止松手时重复处理。
+  bool _pttEnding = false;
   bool _pttCanceling = false;
   final StringBuffer _pttText = StringBuffer();
   StreamSubscription<String>? _pttTextSub;
@@ -4262,6 +4266,9 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
 
     late final Widget shellContent;
     Widget? compactPromptOverlay;
+    // 问题1：紧凑输入区空闲时直接使用语音条，不再把普通输入行垫在下面，
+    // 避免占位文字与「按住 说话」重叠，也避免底层原生玻璃视图形成黑遮罩。
+    bool useVoiceBar = false;
 
     if (!showCompactComposer) {
       final List<Widget> composerChildren = <Widget>[
@@ -4441,6 +4448,11 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     } else {
       // Compact mode keeps every action inside one full-width shell. Matching
       // control sizes and insets make the resting row mirror the focused shell.
+      useVoiceBar = _voiceBarMode &&
+          !_hasText &&
+          voiceAvailable &&
+          !_isRecording &&
+          !_isTranscribing;
       final textFieldContent = Container(
         key: const ValueKey('compact-composer-content'),
         height: conduitScaledControlExtent(
@@ -4454,7 +4466,11 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
           _composerActionRowBottomInset,
         ),
         alignment: Alignment.center,
-        child: Stack(
+        // 问题1：语音条模式下只渲染语音条本身；原来的普通输入行（含
+        // TextField 占位文案、麦克风与键盘按钮）不再垫在下面造成文字重叠。
+        child: useVoiceBar
+            ? _buildVoiceBar()
+            : Stack(
           clipBehavior: Clip.none,
           children: [
             Row(
@@ -4517,16 +4533,6 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
                 ),
               ],
             ),
-            // 致学超脑AI：无文字且语音可用时，用全宽「按住 说话」大语音条覆盖
-            // 普通输入行。手势直接挂在语音条上（opaque），不会被 TextField 吞。
-            if (_voiceBarMode &&
-                !_hasText &&
-                voiceAvailable &&
-                !_isRecording &&
-                !_isTranscribing)
-              Positioned.fill(
-                child: _buildVoiceBar(),
-              ),
           ],
         ),
       );
@@ -4548,15 +4554,17 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     // view here forces UIKit to allocate a fresh IOSurface for the same glass
     // material, which is substantially more expensive than swapping only the
     // Flutter-owned foreground content.
-    Widget shell = _wrapIosSurfaceShadow(
-      _buildComposerShell(
-        key: const ValueKey('composer-native-shell'),
-        borderRadius: shellRadius,
-        isRecording: _isRecording,
-        child: shellContent,
-      ),
+    // 问题1：语音条模式跳过原生玻璃与投影，去掉遮挡输入框的黑色支架层。
+    Widget shell = _buildComposerShell(
+      key: const ValueKey('composer-native-shell'),
       borderRadius: shellRadius,
+      isRecording: _isRecording,
+      usePlainSurface: useVoiceBar,
+      child: shellContent,
     );
+    if (!useVoiceBar) {
+      shell = _wrapIosSurfaceShadow(shell, borderRadius: shellRadius);
+    }
     // 致学超脑AI：在输入容器外层挂全局长按手势（与现有 tap 听写并存）。
     shell = Listener(
       onPointerDown: (_) {
@@ -5850,6 +5858,8 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     required Widget child,
     required BorderRadius borderRadius,
     bool isRecording = false,
+    // 问题1：语音条空闲态用轻量纯色容器，避免 iOS 原生玻璃形成的黑色遮罩。
+    bool usePlainSurface = false,
   }) {
     final theme = context.conduitTheme;
     final recordingBorderColor = theme.buttonPrimary.withValues(alpha: 0.56);
@@ -5857,6 +5867,20 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       theme.buttonPrimary.withValues(alpha: 0.045),
       theme.surfaceContainerHighest,
     );
+
+    if (usePlainSurface) {
+      return AnimatedContainer(
+        key: key,
+        duration: context.motionDuration(const Duration(milliseconds: 160)),
+        curve: Curves.easeOutCubic,
+        decoration: BoxDecoration(
+          color: theme.surfaceContainerHighest,
+          borderRadius: borderRadius,
+          border: Border.all(color: theme.cardBorder, width: BorderWidth.thin),
+        ),
+        child: child,
+      );
+    }
 
     if (conduitSupportsNativeGlass() && _isRouteVisible) {
       return Stack(
@@ -6097,6 +6121,7 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     final origin = ref.read(composerDraftContextProvider);
     final baseSnapshot = _controller.snapshotDraft();
     final baseText = _controller.text;
+    _lastDictatedText = '';
     try {
       await _recordingSession?.close();
       final ok = await _voiceInputService.initialize();
@@ -6142,6 +6167,8 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
           .asyncMap<void>((rawText) async {
             // 致学超脑AI：云端 + 本机 STT 的识别结果统一经过品牌/术语纠错。
             final text = _voiceTranscriptCorrector.correct(rawText);
+            if (text.isEmpty || text == _lastDictatedText) return;
+            _lastDictatedText = text;
             final updated = baseText.isEmpty
                 ? text
                 : '${baseText.trimRight()} $text';
@@ -6263,6 +6290,12 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       behavior: HitTestBehavior.opaque,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
+        // 问题1：轻按语音条 = 切回文字输入并弹出键盘；长按才进入语音听写。
+        onTap: () {
+          if (!mounted) return;
+          setState(() => _voiceBarMode = false);
+          _ensureFocusedIfEnabled();
+        },
         onLongPressStart: (_) => unawaited(_startPtt()),
         onLongPressMoveUpdate: (details) => _movePtt(
           details.offsetFromOrigin.dy,
@@ -6270,10 +6303,14 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         onLongPressEnd: (_) => unawaited(_endPtt()),
         onLongPressCancel: () => _finishPtt(cancel: true),
         child: Container(
+          width: double.infinity,
           decoration: BoxDecoration(
-            color: barColor.withValues(alpha: 0.10),
+            color: Color.alphaBlend(
+              barColor.withValues(alpha: 0.12),
+              theme.surfaceContainerHighest,
+            ),
             borderRadius: BorderRadius.circular(AppBorderRadius.round),
-            border: Border.all(color: barColor.withValues(alpha: 0.35)),
+            border: Border.all(color: barColor.withValues(alpha: 0.28)),
           ),
           padding: const EdgeInsets.symmetric(horizontal: Spacing.sm),
           child: Row(
@@ -6324,8 +6361,9 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   // --- 致学超脑AI：全局长按语音（PTT）---
   /// 长按开始：启动录音 + 弹出面板 + 订阅最终文本与声波强度。
   Future<void> _startPtt() async {
-    if (!widget.enabled || _pttActive) return;
+    if (!widget.enabled || _pttActive || _pttEnding) return;
     _pttActive = true;
+    _pttEnding = false;
     _pttCanceling = false;
     _pttText.clear();
     _pttAmplitude = 0.0;
@@ -6340,8 +6378,11 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       final stream = await service.beginListening();
       _pttTextSub?.cancel();
       _pttTextSub = stream.listen((chunk) {
+        // 问题3：textStream 每次发来的是「截至当前的完整结果」，不是增量。
+        // 必须整段替换，绝不能 write/+= 累积，否则会出现「帮帮我帮我今天…」。
+        _pttText.clear();
         if (chunk.isNotEmpty) {
-          _pttText.write(chunk);
+          _pttText.write(_voiceTranscriptCorrector.correct(chunk));
         }
       });
       _pttIntensitySub?.cancel();
@@ -6371,15 +6412,22 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
 
   /// 松手：未取消则停止录音、纠错后直接发送；取消则丢弃。
   Future<void> _endPtt() async {
-    if (!_pttActive) return;
+    if (!_pttActive || _pttEnding) return;
+    _pttEnding = true;
     final cancel = _pttCanceling;
-    final service = _voiceService;
+    final service = _voiceInputService;
     if (!cancel) {
       try {
-        await service?.stopListening();
+        await service.stopListening();
       } catch (_) {}
-      // 等待最终文本落定（云端 STT 在 stop 后回传）。
-      await Future<void>.delayed(const Duration(milliseconds: 350));
+      // 问题3：等待云端 STT 在 stop 之后回传的最终完整结果（带超时保护）。
+      final done = _pttTextSub?.onDone;
+      if (done != null) {
+        await done.timeout(
+          const Duration(milliseconds: 1500),
+          onTimeout: (_) {},
+        );
+      }
     }
     final raw = _pttText.toString();
     _finishPtt(cancel: cancel);
@@ -6418,9 +6466,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       _pttActive = false;
       _pttCanceling = false;
     }
+    _pttEnding = false;
   }
 
-  /// 在根 Overlay 上显示蓝色语音面板，不打断 composer 布局。
+  /// 在根 Overlay 上显示贴底渐变语音面板，不打断 composer 布局。
   void _showPttOverlay() {
     _pttOverlayEntry?.remove();
     final entry = OverlayEntry(

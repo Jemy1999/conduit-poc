@@ -1,10 +1,12 @@
 import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 
-/// 致学超脑AI · 全局长按语音面板。
+/// 致学超脑AI · 全局长按语音面板（问题2）。
 ///
-/// 蓝色大圆角面板，顶部文案「松手发送，上移取消」，中间白色声波动画；
-/// 上滑超过阈值后面板进入红色取消态。
+/// 贴住屏幕底部的一整块渐变区域（不是浮动小框），含「松手发送，上移取消」
+/// 提示与白色声波动画。上滑超过阈值后整块渐变切换为红/橙色取消态。
+/// 渐变与底部安全区对齐，深色主题下依然醒目。
 class PressToTalkOverlay extends StatefulWidget {
   const PressToTalkOverlay({
     super.key,
@@ -36,52 +38,78 @@ class _PressToTalkOverlayState extends State<PressToTalkOverlay>
 
   @override
   Widget build(BuildContext context) {
-    final color = widget.canceling
-        ? const Color(0xFFD32F2F)
-        : const Color(0xFF1E56C8);
-    return Center(
+    // 问题2：WorkBuddy 风格青绿渐变；取消态改为醒目红橙渐变。
+    final List<Color> gradientColors = widget.canceling
+        ? const <Color>[Color(0xFFFF7A6B), Color(0xFFE53935), Color(0xFFB71C1C)]
+        : const <Color>[Color(0xFF5FE3C0), Color(0xFF20C9A6), Color(0xFF0EA5A4)];
+
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    final Color textColor = widget.canceling
+        ? const Color(0xFFFFFFFF)
+        : const Color(0xFF06231F);
+
+    // 只挡住底部渐变区域，上半屏保持可点击（上滑取消手势仍由 composer 处理）。
+    return Align(
+      alignment: Alignment.bottomCenter,
       child: AnimatedBuilder(
         animation: _controller,
         builder: (context, _) {
           final phase = _controller.value * math.pi * 2;
+          final level = widget.amplitude.clamp(0.0, 1.0);
           return Container(
-            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 28),
+            width: double.infinity,
+            padding: EdgeInsets.fromLTRB(24, 26, 24, 20 + bottomInset),
             decoration: BoxDecoration(
-              color: color,
-              borderRadius: BorderRadius.circular(20),
-              boxShadow: [
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: gradientColors,
+                stops: const <double>[0.0, 0.55, 1.0],
+              ),
+              borderRadius: const BorderRadius.only(
+                topLeft: Radius.circular(28),
+                topRight: Radius.circular(28),
+              ),
+              boxShadow: <BoxShadow>[
                 BoxShadow(
-                  color: color.withValues(alpha: 0.35),
+                  color: gradientColors.last.withValues(alpha: 0.35),
                   blurRadius: 24,
-                  offset: const Offset(0, 8),
+                  offset: const Offset(0, -6),
                 ),
               ],
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              children: [
+              children: <Widget>[
                 Text(
-                  widget.canceling ? '松手取消，下滑继续' : '松手发送，上移取消',
-                  style: const TextStyle(
-                    color: Color(0xFFFFFFFF),
+                  widget.canceling ? '松手取消，上滑继续' : '松手发送，上移取消',
+                  style: TextStyle(
+                    color: textColor,
                     fontSize: 17,
-                    fontWeight: FontWeight.w600,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
                 const SizedBox(height: 20),
                 SizedBox(
-                  height: 48,
+                  height: 52,
                   child: Row(
-                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.center,
-                    children: List.generate(9, (i) {
-                      final wave = 6 +
-                          (math.sin(phase + i * 0.6) * 0.5 + 0.5) *
-                              30 *
-                              (widget.amplitude.clamp(0.0, 1.0));
+                    children: List<Widget>.generate(15, (i) {
+                      // 中间高、两侧低的包络，叠加正弦波形成声波。
+                      final envelope =
+                          0.35 +
+                          0.65 *
+                              math.sin((i + 1) / 16 * math.pi).abs();
+                      final wave =
+                          8 +
+                          (math.sin(phase + i * 0.55) * 0.5 + 0.5) *
+                              34 *
+                              level *
+                              envelope;
                       return Container(
                         width: 4,
-                        height: wave,
+                        height: wave.clamp(8.0, 52.0),
                         margin: const EdgeInsets.symmetric(horizontal: 3),
                         decoration: BoxDecoration(
                           color: const Color(0xFFFFFFFF),
@@ -94,7 +122,11 @@ class _PressToTalkOverlayState extends State<PressToTalkOverlay>
                 const SizedBox(height: 12),
                 Text(
                   widget.stateLabel,
-                  style: const TextStyle(color: Color(0xFFFFFFFF), fontSize: 16),
+                  style: TextStyle(
+                    color: textColor,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
               ],
             ),
