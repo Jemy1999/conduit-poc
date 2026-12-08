@@ -715,8 +715,13 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   OverlayEntry? _pttOverlayEntry;
   double _pttAmplitude = 0.0;
   static const _voiceTranscriptCorrector = VoiceTranscriptCorrector();
-  // 致学超脑AI：紧凑输入区默认显示「按住 说话」大语音条；点键盘图标切回文字输入。
-  bool _voiceBarMode = true;
+  // 任务1：默认显示正常文字输入框（+ / 占位文字 / 麦克风 / 白色声波按钮），
+  // 不再默认显示「按住 说话」胶囊条。
+  bool _voiceBarMode = false;
+
+  // 任务2：输入区上方已选技能标签，发送时作为技能命令随文本一起送出。
+  List<WorkspaceSkillSummary> _selectedSkills =
+      const <WorkspaceSkillSummary>[];
   StreamSubscription<void>? _textSub;
   Timer? _contextSuggestionDebounce;
   Timer? _skillSuggestionDebounce;
@@ -1089,10 +1094,25 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   /// reach LibreChat as markup.
   String _outgoingText() {
     final model = ref.read(selectedModelProvider);
-    return (model != null && isLibreChatModel(model)
+    final base = (model != null && isLibreChatModel(model)
             ? _controller.text
             : _controller.toWireFormat())
         .trim();
+    if (_selectedSkills.isEmpty) return base;
+    // 任务2：已选技能按项目现有的 `$技能名` 命令格式随消息送出。
+    final prefix = _selectedSkills
+        .map((skill) => r'$' + skill.name + ' ')
+        .join();
+    return (prefix + base).trim();
+  }
+
+  void _clearSelectedSkills() {
+    if (_selectedSkills.isEmpty) return;
+    if (mounted) {
+      setState(() => _selectedSkills = const <WorkspaceSkillSummary>[]);
+    } else {
+      _selectedSkills = const <WorkspaceSkillSummary>[];
+    }
   }
 
   void _sendMessage() {
@@ -1160,11 +1180,53 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     _controller.clear();
     _focusNode.unfocus();
     unawaited(_hideAttachmentPanels());
+    _clearSelectedSkills();
     try {
       SystemChannels.textInput.invokeMethod('TextInput.hide');
     } catch (_) {
       // Silently handle if keyboard dismissal fails
     }
+  }
+
+  /// 任务1：长按语音识别完成后，把文本真正作为一条用户消息送出。
+  ///
+  /// PTT 不经过点按听写的 `_startVoice` 流程，`_startingVoice`/`_isRecording`/
+  /// `_isTranscribing` 可能残留为真，让 `_sendMessage()` 在第一行直接 return，
+  /// 表现就是「文字显示了但没提交」。这里绕开这些语音状态守卫，只保留
+  /// 启用、 streaming、附件上传这些真正必要的发送条件。
+  void _sendPttTranscript() {
+    if (!mounted || !widget.enabled) return;
+    final text = _controller.text.trim();
+    if (text.isEmpty) return;
+    if (ref.read(isChatStreamingProvider)) return;
+    final files = ref.read(attachedFilesProvider);
+    if (!files.every(
+      (file) => file.status == FileUploadStatus.completed,
+    )) {
+      return;
+    }
+    if (_queuesInsteadOfSending) {
+      _queueDraft();
+      _clearSelectedSkills();
+      return;
+    }
+    final sendDraft = widget.onSendDraft;
+    if (sendDraft != null) {
+      unawaited(
+        _sendOwnedDraft(
+          _captureComposerOwner(),
+          _captureSentFiles(),
+          sendDraft,
+        ),
+      );
+      return;
+    }
+    widget.onSendMessage(_outgoingText());
+    _controller.clearMentions();
+    _controller.clear();
+    _focusNode.unfocus();
+    _clearSelectedSkills();
+    unawaited(_hideAttachmentPanels());
   }
 
   Future<void> _sendDesktopBusyMessage({required bool steer}) async {
@@ -1702,6 +1764,8 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       if (!handedOver) unawaited(media.releaseSentAttachments(files));
       _sendingDraft = false;
       _draftSendOwner = null;
+      // 任务2：真正送出后清掉输入区已选技能标签。
+      if (handedOver) _clearSelectedSkills();
     }
   }
 
@@ -3560,10 +3624,298 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     });
   }
 
+  // ---- 任务2：「+」快捷面板与服务器技能 ----
+
+  Widget _plusQuickButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    final theme = context.conduitTheme;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        decoration: BoxDecoration(
+          color: theme.cardBackground,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(icon, color: theme.textPrimary, size: 26),
+            const SizedBox(height: 8),
+            Text(
+              label,
+              style: AppTypography.labelStyle.copyWith(
+                color: theme.textPrimary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _plusListRow({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    final theme = context.conduitTheme;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        child: Row(
+          children: <Widget>[
+            Icon(icon, color: theme.textPrimary, size: 22),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(
+                label,
+                style: AppTypography.bodyLargeStyle.copyWith(
+                  color: theme.textPrimary,
+                ),
+              ),
+            ),
+            Icon(
+              Platform.isIOS ? CupertinoIcons.chevron_right : Icons.chevron_right,
+              size: 18,
+              color: theme.textSecondary,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 任务2：iOS 上「+」打开 WorkBuddy 风格快捷面板。
+  void _showComposerPlusMenu() {
+    final theme = context.conduitTheme;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: theme.surfaceContainerHighest,
+      builder: (sheetContext) {
+        void close() => Navigator.of(sheetContext).pop<void>();
+        void notReady(String label) {
+          close();
+          if (mounted) {
+            AdaptiveSnackBar.show(
+              context,
+              message: '$label 暂未接入',
+              type: AdaptiveSnackBarType.info,
+            );
+          }
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: _plusQuickButton(
+                        icon: Platform.isIOS
+                            ? CupertinoIcons.camera
+                            : Icons.photo_camera_outlined,
+                        label: '拍照',
+                        onTap: () {
+                          close();
+                          widget.onCameraCapture?.call();
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _plusQuickButton(
+                        icon: Platform.isIOS
+                            ? CupertinoIcons.photo
+                            : Icons.photo_library_outlined,
+                        label: '照片视频',
+                        onTap: () {
+                          close();
+                          widget.onImageAttachment?.call();
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _plusQuickButton(
+                        icon: Platform.isIOS
+                            ? CupertinoIcons.paperclip
+                            : Icons.attach_file,
+                        label: '添加文件',
+                        onTap: () {
+                          close();
+                          widget.onFileAttachment?.call();
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                _plusListRow(
+                  icon: Platform.isIOS
+                      ? CupertinoIcons.person_2
+                      : Icons.group_outlined,
+                  label: '专家',
+                  onTap: () => notReady('专家'),
+                ),
+                _plusListRow(
+                  icon: Platform.isIOS
+                      ? CupertinoIcons.sparkles
+                      : Icons.auto_awesome_outlined,
+                  label: '技能',
+                  onTap: () {
+                    close();
+                    unawaited(_openSkillsSheet());
+                  },
+                ),
+                _plusListRow(
+                  icon: Platform.isIOS
+                      ? CupertinoIcons.link
+                      : Icons.link_outlined,
+                  label: '连接器',
+                  onTap: () => notReady('连接器'),
+                ),
+                _plusListRow(
+                  icon: Platform.isIOS
+                      ? CupertinoIcons.alarm
+                      : Icons.schedule_outlined,
+                  label: '定时任务',
+                  onTap: () => notReady('定时任务'),
+                ),
+                _plusListRow(
+                  icon: Platform.isIOS
+                      ? CupertinoIcons.mic
+                      : Icons.mic_none,
+                  label: '录音笔',
+                  onTap: () => notReady('录音笔'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// 任务2：从服务器拉取技能并以胶囊列表展示；点击即加入输入区已选标签。
+  Future<void> _openSkillsSheet() async {
+    final api = ref.read(apiServiceProvider);
+    if (api == null || !mounted) return;
+    List<WorkspaceSkillSummary> skills = const <WorkspaceSkillSummary>[];
+    try {
+      skills = await searchComposerSkills(api, query: '');
+    } catch (_) {
+      skills = const <WorkspaceSkillSummary>[];
+    }
+    if (!mounted) return;
+    final theme = context.conduitTheme;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: theme.surfaceContainerHighest,
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '技能',
+                  style: AppTypography.titleMediumStyle.copyWith(
+                    color: theme.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                if (skills.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 20),
+                    child: Text(
+                      '暂无可用技能',
+                      style: AppTypography.bodyMediumStyle.copyWith(
+                        color: theme.textSecondary,
+                      ),
+                    ),
+                  )
+                else
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: <Widget>[
+                      for (final skill in skills)
+                        GestureDetector(
+                          onTap: () {
+                            _selectSkill(skill);
+                            Navigator.of(sheetContext).pop<void>();
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: theme.cardBackground,
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(color: theme.cardBorder),
+                            ),
+                            child: Text(
+                              skill.name,
+                              style: AppTypography.labelStyle.copyWith(
+                                color: theme.textPrimary,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _selectSkill(WorkspaceSkillSummary skill) {
+    if (!mounted) return;
+    setState(() {
+      if (_selectedSkills.any((item) => item.id == skill.id)) return;
+      _selectedSkills = <WorkspaceSkillSummary>[..._selectedSkills, skill];
+    });
+    _ensureFocusedIfEnabled();
+  }
+
+  void _removeSkill(WorkspaceSkillSummary skill) {
+    if (!mounted) return;
+    setState(() {
+      _selectedSkills = _selectedSkills
+          .where((item) => item.id != skill.id)
+          .toList(growable: false);
+    });
+  }
+
   Future<void> _handleOverflowButtonPressed(
     List<IosKeyboardAttachmentActionConfig> nativeActions,
   ) async {
     ConduitHaptics.selectionClick();
+
+    // 任务2：iOS 上「+」打开自定义快捷面板（技能入口在这里）。
+    if (!kIsWeb && Platform.isIOS && !_isNativeAttachmentPanelVisible) {
+      _showComposerPlusMenu();
+      return;
+    }
 
     if (!kIsWeb && Platform.isIOS && nativeActions.isNotEmpty) {
       // These actions were built by the latest build, for its account.
@@ -4601,6 +4953,29 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
             ),
           ?compactPromptOverlay,
           const ChatDraftQueueRow(),
+          // 任务2：已选技能标签显示在输入框上方，点 × 移除。
+          if (_selectedSkills.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: Spacing.xs),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: <Widget>[
+                  for (final skill in _selectedSkills)
+                    Chip(
+                      label: Text(
+                        skill.name,
+                        style: AppTypography.labelMediumStyle.copyWith(
+                          color: context.conduitTheme.textPrimary,
+                        ),
+                      ),
+                      backgroundColor: context.conduitTheme.cardBackground,
+                      side: BorderSide(color: context.conduitTheme.cardBorder),
+                      onDeleted: () => _removeSkill(skill),
+                    ),
+                ],
+              ),
+            ),
           shell,
         ],
       ),
@@ -4886,6 +5261,12 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         } catch (_) {}
         _ensureFocusedIfEnabled();
       },
+      // 任务1：在输入框内长按触发语音听写；轻点仍走上面的键盘逻辑。
+      onLongPressStart: (_) => unawaited(_startPtt()),
+      onLongPressMoveUpdate: (details) =>
+          _movePtt(details.offsetFromOrigin.dy),
+      onLongPressEnd: (_) => unawaited(_endPtt()),
+      onLongPressCancel: () => _finishPtt(cancel: true),
       child: Shortcuts(
         shortcuts: () {
           final map = <LogicalKeySet, Intent>{
@@ -5475,36 +5856,45 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       // which leaves no Stop in its place.
       final bool enabledVoiceCall =
           widget.enabled && !_isRecording && !isGenerating;
-      return AdaptiveTooltip(
-        message: AppLocalizations.of(context)!.voiceCallTitle,
-        excludeFromSemantics: true,
-        child: _buildComposerIconButton(
-          key: const ValueKey('primary-btn-voice-call'),
-          onPressed: enabledVoiceCall
-              ? () {
-                  PlatformUtils.lightHaptic();
-                  widget.onVoiceCall!();
-                }
-              : null,
-          size: buttonSize,
-          visualSize: primaryVisualSize,
-          semanticLabel: AppLocalizations.of(context)!.voiceCallTitle,
-          iosSymbolSize: primaryIconSize,
-          isProminent: true,
-          iosSymbol: 'waveform',
-          iosSymbolColor: enabledVoiceCall
-              ? context.conduitTheme.buttonPrimaryText
-              : context.conduitTheme.textPrimary.withValues(
-                  alpha: Alpha.disabled,
-                ),
-          child: ConduitSystemAdaptiveIcon(
-            Platform.isIOS ? CupertinoIcons.waveform : Icons.graphic_eq,
-            size: primaryIconSize,
-            color: enabledVoiceCall
+      // 任务1：白色声波圆形按钮——点按仍是语音通话，长按改为按住说话。
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onLongPressStart: (_) => unawaited(_startPtt()),
+        onLongPressMoveUpdate: (details) =>
+            _movePtt(details.offsetFromOrigin.dy),
+        onLongPressEnd: (_) => unawaited(_endPtt()),
+        onLongPressCancel: () => _finishPtt(cancel: true),
+        child: AdaptiveTooltip(
+          message: AppLocalizations.of(context)!.voiceCallTitle,
+          excludeFromSemantics: true,
+          child: _buildComposerIconButton(
+            key: const ValueKey('primary-btn-voice-call'),
+            onPressed: enabledVoiceCall
+                ? () {
+                    PlatformUtils.lightHaptic();
+                    widget.onVoiceCall!();
+                  }
+                : null,
+            size: buttonSize,
+            visualSize: primaryVisualSize,
+            semanticLabel: AppLocalizations.of(context)!.voiceCallTitle,
+            iosSymbolSize: primaryIconSize,
+            isProminent: true,
+            iosSymbol: 'waveform',
+            iosSymbolColor: enabledVoiceCall
                 ? context.conduitTheme.buttonPrimaryText
                 : context.conduitTheme.textPrimary.withValues(
                     alpha: Alpha.disabled,
                   ),
+            child: ConduitSystemAdaptiveIcon(
+              Platform.isIOS ? CupertinoIcons.waveform : Icons.graphic_eq,
+              size: primaryIconSize,
+              color: enabledVoiceCall
+                  ? context.conduitTheme.buttonPrimaryText
+                  : context.conduitTheme.textPrimary.withValues(
+                      alpha: Alpha.disabled,
+                    ),
+            ),
           ),
         ),
       );
@@ -6439,10 +6829,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     if (cancel || raw.trim().isEmpty || !mounted) return;
     final corrected = _voiceTranscriptCorrector.correct(raw);
     if (corrected.isEmpty) return;
-    // 直接发送：写入控制器后走现有发送链路，不进入编辑回填态。
+    // 任务1：写入控制器后走 PTT 专用发送链路，确保真正作为用户消息送出。
     _controller.text = corrected;
     _focusNode.unfocus();
-    _sendMessage();
+    _sendPttTranscript();
   }
 
   /// 清理 PTT 状态与面板。

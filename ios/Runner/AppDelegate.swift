@@ -28,6 +28,26 @@ import UserNotifications
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
+  // 问题7·通道①②：保险入口。iOS 13+ 有 SceneDelegate 时 URL 由 scene 处理，
+  // 但少数系统版本/配置仍会走到这里，统一转给 ShareImportBridge。
+  override func application(
+    _ application: UIApplication,
+    open url: URL,
+    options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+  ) -> Bool {
+    if url.isFileURL {
+      ShareImportBridge.shared.ingestOpenInFiles([url])
+      return true
+    }
+    if let bundleIdentifier = Bundle.main.bundleIdentifier,
+       url.absoluteString.hasPrefix("SharingMedia-\(bundleIdentifier)") {
+      ShareImportBridge.shared.ingestClipboardShare()
+      ShareImportBridge.shared.notifyPayloadReady()
+      return true
+    }
+    return super.application(application, open: url, options: options)
+  }
+
   override func application(
     _ application: UIApplication,
     didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data

@@ -311,16 +311,19 @@ final class ShareViewController: UIViewController {
     // lock admission and legacy migration can block behind the host process,
     // so keep them off the extension's main queue.
     envelopeQueue.async { [self] in
-      let reserved = reserveShareImport(statusJSON: statusJSON)
+      // 问题7：App Group 不可用时 reserveShareImport 必然失败，但这是剪贴板
+      // 降级模式，无需跨进程 status slot，视为已占位继续加载文件。
+      let usesClipboardFallback = envelopeStore == nil
+      let reserved = usesClipboardFallback || reserveShareImport(statusJSON: statusJSON)
       guard loadDeadline.isActive else {
-        if reserved {
+        if reserved && !usesClipboardFallback {
           _ = try? envelopeStore?.clearStatus(id: shareImportId)
         }
         return
       }
       DispatchQueue.main.async { [self] in
         guard loadDeadline.isActive else {
-          if reserved {
+          if reserved && !usesClipboardFallback {
             envelopeQueue.async { [self] in
               _ = try? envelopeStore?.clearStatus(id: shareImportId)
             }
@@ -333,7 +336,9 @@ final class ShareViewController: UIViewController {
           return
         }
         ownsImportSlot = true
-        if expectedImportFileCount > 0 {
+        // 问题7：剪贴板模式必须等载荷写进剪贴板后再唤醒主 App，否则主 App
+        // 读到的是空剪贴板。只在 App Group 模式提前唤醒显示占位。
+        if expectedImportFileCount > 0 && !usesClipboardFallback {
           openHostApp()
         }
 
@@ -975,7 +980,13 @@ final class ShareViewController: UIViewController {
     guard !didFinishShare else { return }
     didFinishShare = true
 
-    guard ownsImportSlot, let envelopeStore else {
+    // 问题7：App Group 不可用（envelopeStore == nil）时走剪贴板中转，
+    // 不再静默 completeExtensionRequest（那正是「点了没反应」的根因）。
+    guard let envelopeStore else {
+      fallbackToClipboard(message: message)
+      return
+    }
+    guard ownsImportSlot else {
       // The watchdog can expire while beginImport is still waiting on the
       // cross-process lock. Serialize completion behind that reservation and
       // remove only this import's status before the extension may terminate.
@@ -1063,6 +1074,98 @@ final class ShareViewController: UIViewController {
         completeExtensionRequest()
       }
     }
+  }
+
+  /// 问题7：App Group 不可用时的兜底：把已 staged 的文件读成 base64，
+  /// 连同文本一起写进系统剪贴板，再用 URL scheme 唤醒主 App。主 App 从
+  /// 剪贴板摄取后 publish 到本地容器，Dart 侧无感知。
+  private func fallbackToClipboard(message: String? = nil) {
+    var media = sortedMedia()
+    if media.isEmpty,
+       let message,
+       !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      media = [
+        SharedMediaFile(
+          value: message.trimmingCharacters(in: .whitespacesAndNewlines),
+          mimeType: "text/plain",
+          type: .text
+        ),
+      ]
+    }
+
+    var textParts: [String] = []
+    var files: [NativeShareClipboardFile] = []
+    var totalBytes = 0
+    var skippedForSize = false
+
+    for entry in media {
+      let item = entry.media
+      switch item.type {
+      case .text, .url:
+        textParts.append(item.value)
+      case .image, .video, .file:
+        guard let fileURL = URL(string: item.value), fileURL.isFileURL else {
+          continue
+        }
+        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else {
+          continue
+        }
+        guard data.count <= nativeShareClipboardSingleFileBytes,
+              totalBytes + data.count <= nativeShareClipboardTotalBytes else {
+          skippedForSize = true
+          continue
+        }
+        totalBytes += data.count
+        let encoded = data.base64EncodedString()
+        guard !encoded.isEmpty else { continue }
+        files.append(NativeShareClipboardFile(
+          name: displayNameFromStaged(fileURL.lastPathComponent),
+          mimeType: item.mimeType,
+          base64: encoded
+        ))
+      }
+    }
+
+    if skippedForSize {
+      let notice = "【提示】部分文件超过 15MB（单个）/ 30MB（总计）的分享上限，已跳过。请改用「打开方式」导入完整文件。"
+      textParts.insert(notice, at: 0)
+    }
+
+    guard !files.isEmpty || !textParts.isEmpty else {
+      completeExtensionRequest()
+      return
+    }
+
+    let payload = NativeShareClipboardPayload(
+      id: shareImportId,
+      appBundleId: hostAppBundleIdentifier,
+      text: textParts.isEmpty ? nil : textParts.joined(separator: "\n"),
+      files: files
+    )
+    guard let jsonData = try? JSONEncoder().encode(payload),
+          let json = String(data: jsonData, encoding: .utf8) else {
+      completeExtensionRequest()
+      return
+    }
+
+    let raw = nativeShareClipboardPayloadMarker + json
+    let pasteboard = UIPasteboard.general
+    pasteboard.setValue(raw, forPasteboardType: nativeShareClipboardPasteboardType)
+    pasteboard.string = raw
+
+    // 问题7：载荷写入剪贴板后再唤醒主 App，确保对方读得到。
+    redirectToHostApp()
+  }
+
+  /// 问题7：去掉 staging 文件名前缀 <importId>-<itemId>-<ordinal>-，
+  /// 还原用户可见的原始文件名。
+  private func displayNameFromStaged(_ name: String) -> String {
+    let pattern = "^[0-9a-fA-F-]{36}-[0-9a-fA-F-]{36}-[0-9]+-"
+    guard let range = name.range(of: pattern, options: .regularExpression) else {
+      return name
+    }
+    let result = String(name[range.upperBound...])
+    return result.isEmpty ? name : result
   }
 
   private func completeExtensionRequest() {
@@ -1166,9 +1269,17 @@ final class ShareViewController: UIViewController {
     fallbackExtension: String,
     ordinal: Int
   ) -> URL? {
-    guard let containerURL = FileManager.default
-      .containerURL(forSecurityApplicationGroupIdentifier: appGroupId) else {
-      return nil
+    // 问题7：App Group 不可用时降级到扩展自己的临时目录。这里的 staged
+    // 文件只用于本轮 saveAndRedirect 读取并 base64 编码进剪贴板，扩展结束后
+    // 由系统清理即可，不要求跨进程持久。
+    let containerURL: URL
+    if let appGroupURL = FileManager.default
+      .containerURL(forSecurityApplicationGroupIdentifier: appGroupId) {
+      containerURL = appGroupURL
+    } else {
+      containerURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent("chaonao-share-inbox", isDirectory: true)
+        .appendingPathComponent(shareImportId, isDirectory: true)
     }
     let directoryURL = containerURL.appendingPathComponent(
       nativeShareStagingDirectoryName,

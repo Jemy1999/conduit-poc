@@ -2409,7 +2409,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
       );
     }
 
-    children.add(_buildSkillsStrip());
+    // 任务2：技能入口已移到输入区「+」菜单，不再在 AI 回答正文下方展示。
 
     if (children.isEmpty) return const SizedBox.shrink();
     return Column(

@@ -72,11 +72,21 @@ import UIKit
     _ scene: UIScene,
     openURLContexts URLContexts: Set<UIOpenURLContext>
   ) {
-    let unhandledContexts = Set(URLContexts.filter { context in
+    let candidateContexts = URLContexts.filter { context in
       // A sign-in redirect only counts inside its browser session; one that
       // arrives here is stale or forged, and must not reach Flutter's router.
       !BrowserAuthBridge.isStrayCallback(context.url)
-        && !handleShareUrl(context.url)
+    }
+    // 问题7·通道②：Open-in 可能一次传入多个文件，批量交给同一个 import，
+    // 让它们在一条消息里作为多个附件出现。
+    let openInURLs = candidateContexts.compactMap {
+      $0.url.isFileURL ? $0.url : nil
+    }
+    if !openInURLs.isEmpty {
+      ShareImportBridge.shared.ingestOpenInFiles(openInURLs)
+    }
+    let unhandledContexts = Set(candidateContexts.filter { context in
+      !context.url.isFileURL && !handleShareUrl(context.url)
     })
 
     if !unhandledContexts.isEmpty {
@@ -87,15 +97,29 @@ import UIKit
   private func handleInitialShareUrlContexts(
     _ urlContexts: Set<UIOpenURLContext>
   ) {
-    for context in urlContexts where handleShareUrl(context.url) {
-      return
+    // 问题7·通道②：冷启动时同样要处理 Open-in 多选的全部文件。
+    let openInURLs = urlContexts.compactMap {
+      $0.url.isFileURL ? $0.url : nil
+    }
+    if !openInURLs.isEmpty {
+      ShareImportBridge.shared.ingestOpenInFiles(openInURLs)
+    }
+    for context in urlContexts where !context.url.isFileURL {
+      _ = handleShareUrl(context.url)
     }
   }
 
   private func handleShareUrl(_ url: URL) -> Bool {
+    // 问题7·通道②：Open-in 传入的 file:// URL，交给 bridge 复制到本地 staging。
+    if url.isFileURL {
+      ShareImportBridge.shared.ingestOpenInFiles([url])
+      return true
+    }
     guard let bundleIdentifier = Bundle.main.bundleIdentifier,
           url.absoluteString.hasPrefix("SharingMedia-\(bundleIdentifier)")
     else { return false }
+    // 问题7·通道①：App Group 降级时主 App 主动从剪贴板摄取 payload。
+    ShareImportBridge.shared.ingestClipboardShare()
     ShareImportBridge.shared.notifyPayloadReady()
     return true
   }

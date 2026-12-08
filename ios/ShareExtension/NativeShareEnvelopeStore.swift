@@ -13,6 +13,32 @@ let nativeShareMaximumAggregateTextBytes =
   nativeShareMaximumItemCount * nativeShareMaximumTextBytes
 let nativeShareMaximumFilenameBytes = 255
 
+// 问题7（降级通道）：自签名 iLoader/SideStore 下 App Group 容器不可用，
+// Share Extension 与主 App 无法再经共享容器交换文件。系统剪贴板是跨进程的，
+// 作为「点分享」的兜底中转；文件以 base64 随 payload 一起传入。
+let nativeShareClipboardPasteboardType = "app.cogwheel.conduit.share.clipboard"
+let nativeShareClipboardPayloadMarker = "conduit-share-v1:"
+// 问题7：剪贴板不是为超大二进制设计的，限制单文件 15MB / 总计 30MB，
+// 超限的条目在扩展侧跳过并提示用户改用「打开方式 / Open-in」导入。
+let nativeShareClipboardSingleFileBytes: Int = 15 * 1024 * 1024
+let nativeShareClipboardTotalBytes: Int = 30 * 1024 * 1024
+
+/// 问题7：剪贴板中转的单个文件载荷。
+struct NativeShareClipboardFile: Codable {
+  let name: String
+  let mimeType: String?
+  let base64: String
+}
+
+/// 问题7：剪贴板中转的完整信封。appBundleId 用于防止主 App 误读其它来源
+/// 写入的同类 payload。
+struct NativeShareClipboardPayload: Codable {
+  let id: String
+  let appBundleId: String
+  let text: String?
+  let files: [NativeShareClipboardFile]
+}
+
 private let nativeShareLoadWatchdogBaseInterval: TimeInterval = 20
 private let nativeShareLoadWatchdogPerFileInterval: TimeInterval = 15
 private let nativeShareLoadWatchdogPerValueInterval: TimeInterval = 2
