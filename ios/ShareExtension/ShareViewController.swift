@@ -1098,8 +1098,7 @@ final class ShareViewController: UIViewController {
     var totalBytes = 0
     var skippedForSize = false
 
-    for entry in media {
-      let item = entry.media
+    for item in media {
       switch item.type {
       case .text, .url:
         textParts.append(item.value)
