@@ -6421,9 +6421,14 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         await service.stopListening();
       } catch (_) {}
       // 问题3：等待云端 STT 在 stop 之后回传的最终完整结果（带超时保护）。
-      final done = _pttTextSub?.onDone;
-      if (done != null) {
-        await done.timeout(
+      final sub = _pttTextSub;
+      if (sub != null) {
+        final completer = Completer<void>();
+        // onDone 是 setter：赋值一个回调，流关闭时 complete。
+        sub.onDone(() {
+          if (!completer.isCompleted) completer.complete();
+        });
+        await completer.future.timeout(
           const Duration(milliseconds: 1500),
           onTimeout: (_) {},
         );

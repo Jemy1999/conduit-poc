@@ -51,7 +51,7 @@ class _DownloadableLinkTileState extends State<DownloadableLinkTile> {
       );
       final bytes = response.data;
       if (bytes == null || bytes.isEmpty) {
-        throw const FormatError('空文件');
+        throw FormatError('空文件');
       }
       final directory = await getTemporaryDirectory();
       final fileName = _safeFileName(widget.name);
