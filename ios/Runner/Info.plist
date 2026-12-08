@@ -180,7 +180,7 @@
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>致学超脑AI uses your location to keep location-aware chats and prompts up to date. When enabled, your current location may be sent to and stored with your account on your connected server.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>致学超脑AI uses the microphone for voice messages, voice-to-text, and active voice calls. During a voice call, the microphone may remain active while Conduit waits for or speaks a response; audio is discarded unless Conduit is listening for your speech.</string>
+	<string>致学超脑AI uses the microphone for voice messages, voice-to-text, and active voice calls. During a voice call, the microphone may remain active while 致学超脑AI waits for or speaks a response; audio is discarded unless 致学超脑AI is listening for your speech.</string>
 	<key>NSPersonalVoiceUsageDescription</key>
 	<string>致学超脑AI can use your Personal Voice for on-device text-to-speech when you choose it in audio settings.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
