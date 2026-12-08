@@ -6430,7 +6430,7 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         });
         await completer.future.timeout(
           const Duration(milliseconds: 1500),
-          onTimeout: (_) {},
+          onTimeout: () {},
         );
       }
     }
