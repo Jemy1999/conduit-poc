@@ -1193,23 +1193,60 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   /// PTT 不经过点按听写的 `_startVoice` 流程，`_startingVoice`/`_isRecording`/
   /// `_isTranscribing` 可能残留为真，让 `_sendMessage()` 在第一行直接 return，
   /// 表现就是「文字显示了但没提交」。这里绕开这些语音状态守卫，只保留
-  /// 启用、 streaming、附件上传这些真正必要的发送条件。
-  void _sendPttTranscript() {
+  /// 启用、附件上传这些真正必要的发送条件。
+  ///
+  /// 任务A：上一轮回复仍在 streaming 时，原实现直接 `return` 丢弃文字——
+  /// 这正是「第二次说话才有反应」的根因。现在绝不丢字：先尝试项目现有的
+  /// 「生成中排队下一条」机制；没有可用队列时等待 streaming 结束再发
+  /// （最多 8 秒，超时后照样发送），保证文字不会永久停在输入框。
+  Future<void> _sendPttTranscript() async {
     if (!mounted || !widget.enabled) return;
     final text = _controller.text.trim();
     if (text.isEmpty) return;
-    if (ref.read(isChatStreamingProvider)) return;
     final files = ref.read(attachedFilesProvider);
     if (!files.every(
       (file) => file.status == FileUploadStatus.completed,
     )) {
       return;
     }
+
+    if (ref.read(isChatStreamingProvider)) {
+      // 优先复用现有的 busy-turn 排队机制：入队成功会清空输入框，
+      // 由队列在上一轮结束后自动发送。
+      if (_queuesInsteadOfSending) {
+        _queueDraft();
+        _clearSelectedSkills();
+        if (!mounted || _controller.text.trim().isEmpty) return;
+        // 入队失败（例如当前会话没有可用队列）时继续走等待/直发路径。
+      }
+      // 没有可用队列：等上一轮生成结束。用短轮询而非监听器，退出路径单一、
+      // 不会因 widget 销毁而残留订阅；8 秒是安全上限，超时后仍发送。
+      final deadline = DateTime.now().add(const Duration(seconds: 8));
+      while (mounted &&
+          ref.read(isChatStreamingProvider) &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      if (!mounted || !widget.enabled) return;
+      // 等待期间用户可能改动了内容：以输入框当前值为准，空了才放弃。
+      if (_controller.text.trim().isEmpty) return;
+      // 到达这里说明 streaming 已结束（或已超时）：直接发送，绝不让文字停住。
+      // 这条路径和手动发送完全相同，因此消息落地后会立刻进入思考态。
+      _commitPttSend();
+      return;
+    }
+
     if (_queuesInsteadOfSending) {
       _queueDraft();
       _clearSelectedSkills();
       return;
     }
+    _commitPttSend();
+  }
+
+  /// PTT 的最终发送动作：与手动发送走完全相同的 onSendDraft / onSendMessage
+  /// 路径，因此聊天界面会立即显示用户消息并进入思考/生成态。
+  void _commitPttSend() {
     final sendDraft = widget.onSendDraft;
     if (sendDraft != null) {
       unawaited(
@@ -6810,20 +6847,14 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       try {
         await service.stopListening();
       } catch (_) {}
-      // 问题3：等待云端 STT 在 stop 之后回传的最终完整结果（带超时保护）。
-      final sub = _pttTextSub;
-      if (sub != null) {
-        final completer = Completer<void>();
-        // onDone 是 setter：赋值一个回调，流关闭时 complete。
-        sub.onDone(() {
-          if (!completer.isCompleted) completer.complete();
-        });
-        await completer.future.timeout(
-          const Duration(milliseconds: 1500),
-          onTimeout: () {},
-        );
-      }
+      // 任务A：stopListening 后云端 STT 还会回传一次「截至当前的完整结果」。
+      // 不再等 onDone——_finishPtt 里的 cancel() 会立刻触发 onDone，导致
+      // completer 提前完成、拿到的只是中间 partial 甚至空文本。textStream
+      // 每次发来的都是截至当前的完整文本（见 _startPtt 的订阅），所以给一个
+      // 短窗口让最终结果落地即可，之后直接以 _pttText 的最新完整值为准。
+      await Future<void>.delayed(const Duration(milliseconds: 450));
     }
+    // 任务A：必须在 _finishPtt（内部会 cancel 订阅）之前取出最终文本。
     final raw = _pttText.toString();
     _finishPtt(cancel: cancel);
     if (cancel || raw.trim().isEmpty || !mounted) return;
@@ -6832,7 +6863,7 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     // 任务1：写入控制器后走 PTT 专用发送链路，确保真正作为用户消息送出。
     _controller.text = corrected;
     _focusNode.unfocus();
-    _sendPttTranscript();
+    unawaited(_sendPttTranscript());
   }
 
   /// 清理 PTT 状态与面板。

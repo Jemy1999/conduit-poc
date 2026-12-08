@@ -1,35 +1,51 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
-import '../../../shared/theme/theme_extensions.dart';
+import 'package:conduit_core/providers/app_providers.dart'
+    show apiServiceProvider;
+import 'package:conduit_core/services/api_service.dart' show ApiService;
 
-/// 任务3：正文末尾的可下载文件卡片。
+import '../services/native_image_viewer_bridge.dart'
+    show NativeImageFile, NativeImageViewerBridge;
+
+/// 任务B：回答底部的 WorkBuddy 风格产物卡片。
 ///
-/// 文件名 + 格式标签 + 两个独立操作：
-///  - 「预览」：下载到临时目录后通过系统分享面板「用其他应用打开」；
-///  - 「下载」：下载到临时目录并弹出系统保存/分享面板。
-class DownloadableLinkTile extends StatefulWidget {
+/// 深色圆角卡片：左侧彩色格式标记 + 文件名 + 「<文档/文件/图片>产物 · <大小>」
+/// 副标题 + 右侧 ↗。轻点卡片按原格式预览（iOS QuickLook），长按或下载按钮
+/// 弹出保存/分享面板。QuickLook 不可用（平台不支持或失败）时降级到 share_plus。
+class DownloadableLinkTile extends ConsumerStatefulWidget {
   const DownloadableLinkTile({
     super.key,
     required this.name,
     required this.url,
     this.headers,
+    this.attachmentId,
+    this.sizeBytes,
   });
 
   final String name;
   final String url;
   final Map<String, String>? headers;
 
+  /// Open WebUI 文件 id：url 不是绝对地址时用它走 Files API 取内容。
+  final String? attachmentId;
+
+  /// 服务端报告的文件字节数，用于副标题的可读大小。
+  final int? sizeBytes;
+
   @override
-  State<DownloadableLinkTile> createState() => _DownloadableLinkTileState();
+  ConsumerState<DownloadableLinkTile> createState() =>
+      _DownloadableLinkTileState();
 }
 
-class _DownloadableLinkTileState extends State<DownloadableLinkTile> {
+class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
   bool _busy = false;
   String? _error;
   String? _notice;
@@ -39,53 +55,110 @@ class _DownloadableLinkTileState extends State<DownloadableLinkTile> {
     return cleaned.isEmpty ? 'download' : cleaned;
   }
 
-  /// 依据扩展名给出格式标签与图标，便于快速辨认 PDF / Word / Excel。
+  /// 17B / 215.3KB / 2.1MB，与 WorkBuddy 产物副标题一致。
+  static String _readableSize(int bytes) {
+    if (bytes < 1024) return '${bytes}B';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)}KB';
+    }
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)}MB';
+  }
+
+  static bool _looksLikeBase64(String content) {
+    if (content.length <= 128) return false;
+    final sanitized = content.replaceAll('\n', '');
+    return RegExp(r'^[A-Za-z0-9+/=]+$').hasMatch(sanitized);
+  }
+
+  /// 依据扩展名给出区分明显的格式标记（文本 T / PDF / Word / Excel …）。
   _LinkFormat get _format {
     final lower = widget.name.toLowerCase();
     if (lower.endsWith('.pdf')) {
-      return const _LinkFormat('PDF', Icons.picture_as_pdf_outlined);
+      return const _LinkFormat('文档', 'PDF', Color(0xFFFF5A5F));
     }
     if (lower.endsWith('.doc') || lower.endsWith('.docx')) {
-      return const _LinkFormat('Word', Icons.description_outlined);
+      return const _LinkFormat('文档', 'W', Color(0xFF5B9DFF));
     }
     if (lower.endsWith('.xls') ||
         lower.endsWith('.xlsx') ||
         lower.endsWith('.csv')) {
-      return const _LinkFormat('Excel', Icons.description_outlined);
+      return const _LinkFormat('文档', 'X', Color(0xFF35C76A));
     }
     if (lower.endsWith('.ppt') || lower.endsWith('.pptx')) {
-      return const _LinkFormat('PPT', Icons.description_outlined);
+      return const _LinkFormat('文档', 'P', Color(0xFFFF9F43));
     }
-    if (lower.endsWith('.txt') || lower.endsWith('.md')) {
-      return const _LinkFormat('文本', Icons.description_outlined);
+    if (lower.endsWith('.txt') ||
+        lower.endsWith('.md') ||
+        lower.endsWith('.rtf')) {
+      return const _LinkFormat('文档', 'T', Color(0xFF8FA3BF));
+    }
+    if (lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.gif') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.heic')) {
+      return const _LinkFormat('图片', 'IMG', Color(0xFFB07CFF));
     }
     if (lower.endsWith('.zip') ||
         lower.endsWith('.rar') ||
-        lower.endsWith('.gz')) {
-      return const _LinkFormat('压缩包', Icons.archive_outlined);
+        lower.endsWith('.gz') ||
+        lower.endsWith('.tar')) {
+      return const _LinkFormat('文件', 'ZIP', Color(0xFFF5A623));
     }
-    return const _LinkFormat('文件', Icons.insert_drive_file_outlined);
+    return const _LinkFormat('文件', '文件', Color(0xFF9A9AA0));
   }
 
-  Future<File?> _download() async {
-    final response = await Dio().get<List<int>>(
-      widget.url,
-      options: Options(
-        responseType: ResponseType.bytes,
-        headers: widget.headers ?? const <String, String>{},
-      ),
-    );
-    final bytes = response.data;
-    if (bytes == null || bytes.isEmpty) {
-      throw FormatException('空文件');
-    }
-    final directory = await getTemporaryDirectory();
+  String get _subtitle {
+    final format = _format;
+    final bytes = widget.sizeBytes;
+    if (bytes == null || bytes < 0) return '${format.kind}产物';
+    return '${format.kind}产物 · ${_readableSize(bytes)}';
+  }
+
+  /// 下载到临时目录，保留原始扩展名（QuickLook 靠扩展名/UTI 判断预览能力）。
+  Future<File> _download() async {
     final fileName = _safeFileName(widget.name);
-    final file = File(
-      '${directory.path}/${DateTime.now().millisecondsSinceEpoch}_$fileName',
+    final directory = await getTemporaryDirectory();
+    final target = File(
+      '${directory.path}/${DateTime.now().microsecondsSinceEpoch}_$fileName',
     );
-    await file.writeAsBytes(bytes, flush: true);
-    return file;
+    final url = widget.url;
+    final lower = url.toLowerCase();
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      final response = await Dio().get<List<int>>(
+        url,
+        options: Options(
+          responseType: ResponseType.bytes,
+          headers: widget.headers ?? const <String, String>{},
+        ),
+      );
+      final bytes = response.data;
+      if (bytes == null || bytes.isEmpty) {
+        throw const FormatException('空文件');
+      }
+      await target.writeAsBytes(bytes, flush: true);
+      return target;
+    }
+
+    // url 不是绝对地址（Open WebUI 常见文件 id / 相对路径）：走 Files API。
+    final api = ref.read(apiServiceProvider);
+    if (api is! ApiService) {
+      throw const FormatException('文件服务不可用');
+    }
+    final content = await api.getFileContent(widget.attachmentId ?? url);
+    if (content.isEmpty) {
+      throw const FormatException('空文件');
+    }
+    if (_looksLikeBase64(content)) {
+      await target.writeAsBytes(
+        base64Decode(content.replaceAll('\n', '')),
+        flush: true,
+      );
+    } else {
+      await target.writeAsString(content, flush: true);
+    }
+    return target;
   }
 
   Future<void> _run({required bool preview}) async {
@@ -97,14 +170,31 @@ class _DownloadableLinkTileState extends State<DownloadableLinkTile> {
     });
     try {
       final file = await _download();
-      if (file == null || !mounted) return;
-      final fileName = _safeFileName(widget.name);
+      if (!mounted) return;
+
+      if (preview) {
+        // 任务B：原格式预览走 iOS QuickLook，而不是分享面板。
+        final shown = await NativeImageViewerBridge.instance.present(
+          files: [
+            NativeImageFile(path: file.path, title: _safeFileName(widget.name)),
+          ],
+          initialIndex: 0,
+        );
+        if (shown) {
+          if (mounted) setState(() => _notice = '已按原格式打开');
+          return;
+        }
+        // QuickLook 不可用/失败：降级到系统分享面板。
+      }
+
       await SharePlus.instance.share(
-        ShareParams(files: <XFile>[XFile(file.path, name: fileName)]),
+        ShareParams(
+          files: <XFile>[XFile(file.path, name: _safeFileName(widget.name))],
+        ),
       );
       if (mounted) {
         setState(
-          () => _notice = preview ? '已打开分享面板，可保存到文件或用其他应用打开' : '已下载并可保存',
+          () => _notice = preview ? '已打开分享面板，可保存到文件' : '已下载并可保存',
         );
       }
     } catch (error) {
@@ -118,105 +208,137 @@ class _DownloadableLinkTileState extends State<DownloadableLinkTile> {
     }
   }
 
+  Widget _formatBadge(_LinkFormat format) {
+    return Container(
+      width: 40,
+      height: 40,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: format.color.withValues(alpha: 0.18),
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Text(
+        format.badge,
+        style: TextStyle(
+          color: format.color,
+          fontSize: format.badge.length > 2 ? 9 : 14,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final theme = context.conduitTheme;
-    final format = _format;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: theme.cardBackground,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: theme.cardBorder),
-      ),
-      child: Row(
-        children: <Widget>[
-          Icon(format.icon, color: theme.buttonPrimary, size: 24),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  widget.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTypography.labelStyle.copyWith(
-                    color: theme.textPrimary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                Text(
-                  format.label,
-                  style: AppTypography.labelMediumStyle.copyWith(
-                    color: theme.textSecondary,
-                  ),
-                ),
-                if (_error != null)
-                  Text(
-                    _error!,
-                    maxLines: 2,
-                    style: AppTypography.labelMediumStyle.copyWith(
-                      color: theme.error,
-                    ),
-                  ),
-                if (_notice != null)
-                  Text(
-                    _notice!,
-                    maxLines: 2,
-                    style: AppTypography.labelMediumStyle.copyWith(
-                      color: theme.textSecondary,
-                    ),
-                  ),
-              ],
-            ),
+    return Semantics(
+      button: true,
+      label: '预览 ${widget.name}',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => unawaited(_run(preview: true)),
+        onLongPress: () => unawaited(_run(preview: false)),
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1F2023),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
           ),
-          const SizedBox(width: 6),
-          _busy
-              ? const SizedBox(
+          child: Row(
+            children: <Widget>[
+              _formatBadge(_format),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      widget.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFFF5F5F7),
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      _subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF9A9AA0),
+                        fontSize: 12,
+                      ),
+                    ),
+                    if (_error != null)
+                      Text(
+                        _error!,
+                        maxLines: 2,
+                        style: const TextStyle(
+                          color: Color(0xFFFF8A80),
+                          fontSize: 11,
+                        ),
+                      ),
+                    if (_notice != null)
+                      Text(
+                        _notice!,
+                        maxLines: 2,
+                        style: const TextStyle(
+                          color: Color(0xFF9A9AA0),
+                          fontSize: 11,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              if (_busy)
+                const SizedBox(
                   width: 18,
                   height: 18,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : Row(
+              else
+                Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: () => unawaited(_run(preview: true)),
-                      child: Padding(
-                        padding: const EdgeInsets.all(6),
+                      onTap: () => unawaited(_run(preview: false)),
+                      child: const Padding(
+                        padding: EdgeInsets.all(6),
                         child: Icon(
-                          Icons.visibility_outlined,
-                          color: theme.buttonPrimary,
-                          size: 21,
+                          Icons.download_for_offline_outlined,
+                          color: Color(0xFFB9B9BE),
+                          size: 19,
                         ),
                       ),
                     ),
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => unawaited(_run(preview: false)),
-                      child: Padding(
-                        padding: const EdgeInsets.all(6),
-                        child: Icon(
-                          Icons.download_for_offline_outlined,
-                          color: theme.buttonPrimary,
-                          size: 21,
-                        ),
+                    const Padding(
+                      padding: EdgeInsets.all(6),
+                      child: Icon(
+                        Icons.open_in_new,
+                        color: Color(0xFF7FB3FF),
+                        size: 18,
                       ),
                     ),
                   ],
                 ),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }
 }
 
 class _LinkFormat {
-  const _LinkFormat(this.label, this.icon);
+  const _LinkFormat(this.kind, this.badge, this.color);
 
-  final String label;
-  final IconData icon;
+  final String kind;
+  final String badge;
+  final Color color;
 }

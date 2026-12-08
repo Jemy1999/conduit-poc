@@ -2280,7 +2280,15 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
           : api is ApiService
           ? Uri.parse(api.baseUrl).resolve(rawUrl).toString()
           : rawUrl;
-      final name = match.group(1)!.trim();
+      var name = match.group(1)!.trim();
+      // QA 中风险：链接文本没有扩展名时，iOS QuickLook 判不出 UTI 会退化成
+      // 纯文本/分享面板。这里从 URL 路径补一个扩展名，保住原格式预览。
+      if (!extensions.hasMatch(name)) {
+        final urlExt = extensions.firstMatch(rawUrl);
+        if (urlExt != null) {
+          name = '$name${urlExt.group(0)!}';
+        }
+      }
       result.add((name: name.isEmpty ? '下载文件' : name, url: url));
     }
     return result;
@@ -2381,7 +2389,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
   /// 问题4：把附件与正文里的下载链接统一放在 AI 回复正文最下面。
   Widget _buildDownloadsSection() {
     final showingVersion = _activeVersionIndex >= 0;
-    final activeFiles = showingVersion
+    final storedFiles = showingVersion
         ? widget.message.versions[_activeVersionIndex].files
         : widget.message.files;
     final shownFiles = displayedChatFiles(
@@ -2389,24 +2397,43 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
           ? widget.message.versions[_activeVersionIndex].output
           : widget.message.output,
     );
+    final filesArray = chatFilesWithShown(
+      storedFiles,
+      shownFiles,
+      attachmentIds: widget.message.attachmentIds,
+    );
     final children = <Widget>[];
 
-    if (activeFiles != null && activeFiles.isNotEmpty) {
-      children.add(_buildFilesFromArray(shownFiles));
-    } else {
+    // 图片/视频保持原有内联展示，不破坏图片画廊。
+    if (filesArray.isNotEmpty) {
+      children.add(_buildFilesFromArray(filesArray));
+    }
+    if (storedFiles == null || storedFiles.isEmpty) {
       if (widget.message.attachmentIds != null &&
           widget.message.attachmentIds!.isNotEmpty) {
         children.add(_buildAttachmentItems());
       }
-      if (shownFiles.isNotEmpty) {
-        children.add(_buildFilesFromArray(shownFiles));
-      }
     }
 
-    for (final link in _markdownDownloadLinks(_displayedContent)) {
-      children.add(
+    // 任务B：非图片产物（含 markdown 下载链接）统一为 WorkBuddy 深色卡片，
+    // 只显示最新 3 个，更多时用「全部产物 (N) >」打开聚合列表。
+    final nonImageFiles = filesArray
+        .where((file) => !isImageFile(file) && !isVideoFile(file))
+        .toList();
+    final artifactTiles = <Widget>[
+      ..._buildNonImageFiles(nonImageFiles),
+      for (final link in _markdownDownloadLinks(_displayedContent))
         DownloadableLinkTile(name: link.name, url: link.url),
-      );
+    ];
+    if (artifactTiles.isNotEmpty) {
+      if (children.isNotEmpty) children.add(const SizedBox(height: Spacing.sm));
+      final visible = artifactTiles.length <= 3
+          ? artifactTiles
+          : artifactTiles.sublist(artifactTiles.length - 3);
+      children.addAll(visible);
+      if (artifactTiles.length > 3) {
+        children.add(_buildAllArtifactsRow(artifactTiles));
+      }
     }
 
     // 任务2：技能入口已移到输入区「+」菜单，不再在 AI 回答正文下方展示。
@@ -2421,32 +2448,72 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     );
   }
 
-  /// The message's files, with [shownFiles]: files the model showed with
-  /// Open WebUI's display_file tool (0.12.5+), which the web client shows
-  /// with the reply, and the model is told the user sees.
-  Widget _buildFilesFromArray(List<Map<String, dynamic>> shownFiles) {
-    final storedFiles = _activeVersionIndex >= 0
-        ? widget.message.versions[_activeVersionIndex].files
-        : widget.message.files;
-    // The reply's other attachments show only while it lists no files.
-    final filesArray = chatFilesWithShown(
-      storedFiles,
-      shownFiles,
-      attachmentIds: widget.message.attachmentIds,
+  /// 任务B：「全部产物 (N) >」入口，点击后用 bottom sheet 展示该消息的全部产物。
+  Widget _buildAllArtifactsRow(List<Widget> artifacts) {
+    final color = context.conduitTheme.buttonPrimary;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (sheetContext) => SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(sheetContext).size.height * 0.8,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Spacing.md,
+                    vertical: Spacing.sm,
+                  ),
+                  child: Text(
+                    '全部产物 (${artifacts.length})',
+                    style: AppTypography.labelStyle.copyWith(
+                      color: context.conduitTheme.textPrimary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: ListView.builder(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Spacing.md,
+                    ),
+                    itemCount: artifacts.length,
+                    itemBuilder: (_, index) => artifacts[index],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
+        child: Row(
+          children: <Widget>[
+            Text(
+              '全部产物 (${artifacts.length})',
+              style: AppTypography.labelMediumStyle.copyWith(color: color),
+            ),
+            const SizedBox(width: 4),
+            Icon(Icons.chevron_right, size: 16, color: color),
+          ],
+        ),
+      ),
     );
-    if (filesArray.isEmpty) {
-      return const SizedBox.shrink();
-    }
+  }
 
-    final allFiles = filesArray;
-
-    // Separate images and non-image files
-    // Match OpenWebUI: type === 'image' OR content_type starts with 'image/'
-    final imageFiles = allFiles.where(isImageFile).toList();
-    final videoFiles = allFiles.where(isVideoFile).toList();
-    final nonImageFiles = allFiles
-        .where((file) => !isImageFile(file) && !isVideoFile(file))
-        .toList();
+  /// Renders the message's inline images (gallery) and videos only.
+  /// Non-image document files are rendered as WorkBuddy cards by
+  /// [_buildNonImageFiles] from [_buildDownloadsSection], so they are not
+  /// duplicated here.
+  Widget _buildFilesFromArray(List<dynamic> filesArray) {
+    final imageFiles = filesArray.where(isImageFile).toList();
+    final videoFiles = filesArray.where(isVideoFile).toList();
 
     final widgets = <Widget>[];
 
@@ -2467,14 +2534,6 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
         widgets.add(const SizedBox(height: Spacing.sm));
       }
       widgets.add(_buildVideosFromFiles(videoFiles));
-    }
-
-    // Add non-image files
-    if (nonImageFiles.isNotEmpty) {
-      if (widgets.isNotEmpty) {
-        widgets.add(const SizedBox(height: Spacing.sm));
-      }
-      widgets.add(_buildNonImageFiles(nonImageFiles));
     }
 
     if (widgets.isEmpty) {
@@ -2599,27 +2658,32 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     return result.isEmpty ? null : result;
   }
 
-  Widget _buildNonImageFiles(List<dynamic> nonImageFiles) {
-    return Wrap(
-      spacing: Spacing.sm,
-      runSpacing: Spacing.sm,
-      children: nonImageFiles.map<Widget>((file) {
-        final fileUrl = getFileUrl(file);
-        if (fileUrl == null) return const SizedBox.shrink();
+  /// 任务B：非图片文件改为 WorkBuddy 深色产物卡片。返回卡片列表，方便上层把
+  /// 它和 markdown 下载链接合并后统一做「最新 3 个 + 全部产物」。
+  List<Widget> _buildNonImageFiles(List<dynamic> nonImageFiles) {
+    return nonImageFiles.map<Widget>((file) {
+      final fileUrl = getFileUrl(file);
+      if (fileUrl == null) return const SizedBox.shrink();
 
-        // A bare file id (newer Open WebUI), or /api/v1/files/{id} with or
-        // without /content (older).
-        final attachmentId = chatFileShownId(file) ?? fileUrl;
+      // A bare file id (newer Open WebUI), or /api/v1/files/{id} with or
+      // without /content (older).
+      final attachmentId = chatFileShownId(file) ?? fileUrl;
+      final name = (file is Map
+              ? (file['filename'] ?? file['name'])
+              : null)
+          ?.toString();
+      final rawSize = file is Map ? file['size'] : null;
+      final sizeBytes = rawSize is num ? rawSize.toInt() : null;
 
-        return EnhancedAttachment(
-          key: ValueKey('file_attachment_$attachmentId'),
-          attachmentId: attachmentId,
-          isMarkdownFormat: true,
-          constraints: const BoxConstraints(maxWidth: 300, maxHeight: 100),
-          disableAnimation: _uiTreatsAsStreaming,
-        );
-      }).toList(),
-    );
+      return DownloadableLinkTile(
+        key: ValueKey('file_artifact_$attachmentId'),
+        name: (name == null || name.isEmpty) ? '产物文件' : name,
+        url: fileUrl,
+        attachmentId: attachmentId,
+        sizeBytes: sizeBytes,
+        headers: _headersForFile(file),
+      );
+    }).toList();
   }
 
   Widget? _buildFooterBar({
