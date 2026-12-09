@@ -715,6 +715,11 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   OverlayEntry? _pttOverlayEntry;
   // 致学超脑AI：语音条轻按手势的按下点 Y，用于累计上滑位移（上滑取消）。
   double? _pttPointerStartY;
+  // 致学超脑AI：打字态整条长按唤起语音——300ms 定时器、按下坐标与触发标志。
+  // 用底层 Listener 绕开手势竞技场，translucent 让 TextField 仍可点击打字。
+  Timer? _pttLongPressTimer;
+  Offset? _pttComposerDownPos;
+  bool _pttLongPressFired = false;
   double _pttAmplitude = 0.0;
   static const _voiceTranscriptCorrector = VoiceTranscriptCorrector();
   // 致学超脑AI：默认进入「按住说话」整条语音模式；点左端键盘图标切到打字，
@@ -925,6 +930,11 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     _pttIntensitySub?.cancel();
     _pttOverlayEntry?.remove();
     _pttOverlayEntry = null;
+    // 致学超脑AI：打字态长按定时器随组件一起释放，避免回调持有已销毁的 context。
+    _pttLongPressTimer?.cancel();
+    _pttLongPressTimer = null;
+    _pttComposerDownPos = null;
+    _pttLongPressFired = false;
     _transcribingListenable?.removeListener(_handleTranscribingChanged);
     if (!kIsWeb && Platform.isIOS) {
       IosNativePasteService.instance.unregisterHandler(
@@ -1251,7 +1261,9 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     while (mounted &&
         ref.read(isChatStreamingProvider) &&
         DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      // 致学超脑AI：仅用于「上一轮仍在生成」时的轮询间隔，不在正常松手
+      // 即发的主链路上；从 100ms 缩到 50ms，让排队消息更快落地。
+      await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     if (!mounted || !widget.enabled) return;
     // 等待期间若已被队列接管并清空，就不再重复发送。
@@ -4859,23 +4871,35 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
             Expanded(
               // 同一个 Row 的中间槽位：语音态是「按住说话」整块轻按区，
               // 打字态是 TextField。左右两侧的加号/麦克风/主按钮完全不动。
+              // 致学超脑AI：打字态用 translucent Listener 覆盖整条中间槽
+              // （含文字区与上下留白），300ms 长按唤起语音；事件同时穿透给
+              // TextField，轻点打字与光标行为保持不变。语音态不包这层，
+              // 避免与 _buildVoiceBar 自己的 Listener 重复触发。
               child: useVoiceBar
                   ? _buildVoiceBar()
-                  : _buildComposerTextField(
-                    brightness: brightness,
-                    sendOnEnter: sendOnEnter,
-                    voiceAvailable: voiceAvailable,
-                    isGenerating: isGenerating,
-                    desktopTurnRunning:
-                        isDesktopHermesComposer &&
-                        desktopTurnState == HermesDesktopTurnState.running,
-                    allUploadsComplete: allUploadsComplete,
-                    placeholderBase: placeholderBase,
-                    placeholderFocused: placeholderFocused,
-                    contentPadding: const EdgeInsets.symmetric(
-                      vertical: Spacing.xs,
+                  : Listener(
+                    behavior: HitTestBehavior.translucent,
+                    onPointerDown: _handleComposerPttDown,
+                    onPointerMove: _handleComposerPttMove,
+                    onPointerUp: _handleComposerPttUp,
+                    onPointerCancel: _handleComposerPttCancel,
+                    child: _buildComposerTextField(
+                      brightness: brightness,
+                      sendOnEnter: sendOnEnter,
+                      voiceAvailable: voiceAvailable,
+                      isGenerating: isGenerating,
+                      desktopTurnRunning:
+                          isDesktopHermesComposer &&
+                          desktopTurnState == HermesDesktopTurnState.running,
+                      allUploadsComplete: allUploadsComplete,
+                      placeholderBase: placeholderBase,
+                      placeholderFocused: placeholderFocused,
+                      contentPadding: const EdgeInsets.symmetric(
+                        vertical: Spacing.xs,
+                      ),
+                      isActive: isActive,
+                      attachPttLongPress: false,
                     ),
-                    isActive: isActive,
                   ),
             ),
             if (compactControls.showMic) ...[
@@ -5248,6 +5272,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     required Color placeholderFocused,
     required EdgeInsetsGeometry contentPadding,
     required bool isActive,
+    // 致学超脑AI：compact 打字态长按交给外层整条 Listener（300ms）统一
+    // 处理，传 false 关掉内嵌的 500ms 长按，避免手势竞争与重复触发；
+    // expanded 保持默认 true，原有长按行为不变。
+    bool attachPttLongPress = true,
   }) {
     return GestureDetector(
       key: _textFieldKey,
@@ -5264,12 +5292,18 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         } catch (_) {}
         _ensureFocusedIfEnabled();
       },
-      // 任务1：在输入框内长按触发语音听写；轻点仍走上面的键盘逻辑。
-      onLongPressStart: (_) => unawaited(_startPtt()),
-      onLongPressMoveUpdate: (details) =>
-          _movePtt(details.offsetFromOrigin.dy),
-      onLongPressEnd: (_) => unawaited(_endPtt()),
-      onLongPressCancel: () => _finishPtt(cancel: true),
+      // 致学超脑AI：compact 打字态长按交给外层整条 Listener（300ms），
+      // 这里置空以消除内嵌 500ms 长按的竞争与重复触发；轻点仍走 onTap。
+      // expanded 保持默认 attachPttLongPress=true，原长按行为不变。
+      onLongPressStart:
+          attachPttLongPress ? (_) => unawaited(_startPtt()) : null,
+      onLongPressMoveUpdate: attachPttLongPress
+          ? (details) => _movePtt(details.offsetFromOrigin.dy)
+          : null,
+      onLongPressEnd:
+          attachPttLongPress ? (_) => unawaited(_endPtt()) : null,
+      onLongPressCancel:
+          attachPttLongPress ? () => _finishPtt(cancel: true) : null,
       child: Shortcuts(
         shortcuts: () {
           final map = <LogicalKeySet, Intent>{
@@ -6796,6 +6830,65 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     );
   }
 
+  // --- 致学超脑AI：打字态整条长按唤起语音（compact 中间槽 Listener 回调）---
+  /// 按下：记录坐标并启动 300ms 定时器。到期时若手指仍未离开，收起键盘并
+  /// 立即进入按住说话；未到期松手视为普通轻点，TextField 照常打字。
+  void _handleComposerPttDown(PointerDownEvent event) {
+    _pttLongPressTimer?.cancel();
+    _pttComposerDownPos = event.position;
+    _pttLongPressFired = false;
+    _pttLongPressTimer = Timer(const Duration(milliseconds: 300), () {
+      _pttLongPressTimer = null;
+      if (!mounted || _pttComposerDownPos == null) return;
+      _pttLongPressFired = true;
+      _focusNode.unfocus();
+      try {
+        SystemChannels.textInput.invokeMethod('TextInput.hide');
+      } catch (_) {
+        // 收起键盘失败不影响语音启动。
+      }
+      unawaited(_startPtt());
+    });
+  }
+
+  /// 移动：位移超过 10px（含上下）视为拖动光标/选区，取消长按定时器；
+  /// 若已进入语音态，则按原有逻辑用纵向位移更新上滑取消。
+  void _handleComposerPttMove(PointerMoveEvent event) {
+    final down = _pttComposerDownPos;
+    if (down == null) return;
+    if (_pttActive) {
+      _movePtt(event.position.dy - down.dy);
+      return;
+    }
+    final dx = (event.position.dx - down.dx).abs();
+    final dy = (event.position.dy - down.dy).abs();
+    if (dx > 10 || dy > 10) {
+      _pttLongPressTimer?.cancel();
+      _pttLongPressTimer = null;
+      _pttComposerDownPos = null;
+    }
+  }
+
+  /// 松手：已唤起语音则结束并提交；否则不干预，让 TextField 处理这次轻点。
+  void _handleComposerPttUp(PointerUpEvent event) {
+    _pttLongPressTimer?.cancel();
+    _pttLongPressTimer = null;
+    _pttComposerDownPos = null;
+    if (!_pttLongPressFired) return;
+    _pttLongPressFired = false;
+    unawaited(_endPtt());
+  }
+
+  /// 指针取消：清理定时器与坐标；已唤起语音则按取消处理（丢弃不发送）。
+  void _handleComposerPttCancel(PointerCancelEvent event) {
+    _pttLongPressTimer?.cancel();
+    _pttLongPressTimer = null;
+    _pttComposerDownPos = null;
+    if (!_pttLongPressFired) return;
+    _pttLongPressFired = false;
+    _finishPtt(cancel: true);
+  }
+
   // --- 致学超脑AI：全局长按语音（PTT）---
   /// 长按开始：启动录音 + 弹出面板 + 订阅最终文本与声波强度。
   Future<void> _startPtt() async {
@@ -6864,7 +6957,9 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       // completer 提前完成、拿到的只是中间 partial 甚至空文本。textStream
       // 每次发来的都是截至当前的完整文本（见 _startPtt 的订阅），所以给一个
       // 短窗口让最终结果落地即可，之后直接以 _pttText 的最新完整值为准。
-      await Future<void>.delayed(const Duration(milliseconds: 450));
+      // 致学超脑AI：用户反馈松手后等待过久，450ms 缩短到 180ms。不能缩到 0，
+      // 否则云端最终结果来不及落地，会截断成「只显示最后二十来字」。
+      await Future<void>.delayed(const Duration(milliseconds: 180));
     }
     // 任务A：必须在 _finishPtt（内部会 cancel 订阅）之前取出最终文本。
     final raw = _pttText.toString();
