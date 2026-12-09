@@ -4877,28 +4877,42 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
               // 避免与 _buildVoiceBar 自己的 Listener 重复触发。
               child: useVoiceBar
                   ? _buildVoiceBar()
-                  : Listener(
-                    behavior: HitTestBehavior.translucent,
-                    onPointerDown: _handleComposerPttDown,
-                    onPointerMove: _handleComposerPttMove,
-                    onPointerUp: _handleComposerPttUp,
-                    onPointerCancel: _handleComposerPttCancel,
-                    child: _buildComposerTextField(
-                      brightness: brightness,
-                      sendOnEnter: sendOnEnter,
-                      voiceAvailable: voiceAvailable,
-                      isGenerating: isGenerating,
-                      desktopTurnRunning:
-                          isDesktopHermesComposer &&
-                          desktopTurnState == HermesDesktopTurnState.running,
-                      allUploadsComplete: allUploadsComplete,
-                      placeholderBase: placeholderBase,
-                      placeholderFocused: placeholderFocused,
-                      contentPadding: const EdgeInsets.symmetric(
-                        vertical: Spacing.xs,
+                  : SizedBox.expand(
+                    // 致学超脑AI：让 translucent Listener 的命中区撑满整个
+                    // 中间槽（含 TextField 上下留白），键盘收起时槽上下任意
+                    // 位置长按 ~300ms 都能唤起语音。Center + 定宽让 TextField
+                    // 保持原有宽度、固有高度与居中位置，点击/光标不变；
+                    // 左右按钮都在本槽之外，长按它们不会唤起语音。
+                    // 与 _buildVoiceBar 的 SizedBox.expand 写法保持一致。
+                    child: Listener(
+                      behavior: HitTestBehavior.translucent,
+                      onPointerDown: _handleComposerPttDown,
+                      onPointerMove: _handleComposerPttMove,
+                      onPointerUp: _handleComposerPttUp,
+                      onPointerCancel: _handleComposerPttCancel,
+                      child: Center(
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: _buildComposerTextField(
+                            brightness: brightness,
+                            sendOnEnter: sendOnEnter,
+                            voiceAvailable: voiceAvailable,
+                            isGenerating: isGenerating,
+                            desktopTurnRunning:
+                                isDesktopHermesComposer &&
+                                desktopTurnState ==
+                                    HermesDesktopTurnState.running,
+                            allUploadsComplete: allUploadsComplete,
+                            placeholderBase: placeholderBase,
+                            placeholderFocused: placeholderFocused,
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: Spacing.xs,
+                            ),
+                            isActive: isActive,
+                            attachPttLongPress: false,
+                          ),
+                        ),
                       ),
-                      isActive: isActive,
-                      attachPttLongPress: false,
                     ),
                   ),
             ),
@@ -6831,9 +6845,22 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   }
 
   // --- 致学超脑AI：打字态整条长按唤起语音（compact 中间槽 Listener 回调）---
-  /// 按下：记录坐标并启动 300ms 定时器。到期时若手指仍未离开，收起键盘并
-  /// 立即进入按住说话；未到期松手视为普通轻点，TextField 照常打字。
+  /// 按下：键盘弹出时（用户正在打字/选词）禁用整条长按，让 TextField 正常
+  /// 处理点击、光标与 iOS 选词；仅键盘收起时记录坐标并启动 300ms 定时器。
+  /// 到期时若手指仍未离开，收起键盘并立即进入按住说话；未到期松手视为普通
+  /// 轻点，TextField 照常打字。
   void _handleComposerPttDown(PointerDownEvent event) {
+    // 致学超脑AI：用「键盘是否弹出」区分打字态与可长按态，彻底消除
+    // 打字态长按与 iOS 选词冲突。MediaQuery.viewInsetsOf 是项目既有用法
+    // （本文件 971/3979/5170 等处），只在 viewInsets 变化时重建，可编译；
+    // 回调里读 context 前先确认 mounted。
+    if (!mounted || MediaQuery.viewInsetsOf(context).bottom > 0) {
+      _pttLongPressTimer?.cancel();
+      _pttLongPressTimer = null;
+      _pttComposerDownPos = null;
+      _pttLongPressFired = false;
+      return;
+    }
     _pttLongPressTimer?.cancel();
     _pttComposerDownPos = event.position;
     _pttLongPressFired = false;
