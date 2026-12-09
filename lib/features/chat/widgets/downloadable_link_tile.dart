@@ -116,6 +116,34 @@ class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
     return '${format.kind}产物 · ${_readableSize(bytes)}';
   }
 
+  /// 模型给出的 URL 不可信，非法百分号转义时保留原值，不让下载流程抛错。
+  static String _safeDecode(String value) {
+    try {
+      return Uri.decodeComponent(value);
+    } on FormatException {
+      return value;
+    }
+  }
+
+  /// 从绝对 URL、/api/v1/files/{id}、/files/{id} 或裸 id 中取出文件 id。
+  static String _fileIdFromUrl(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final path = Uri.tryParse(trimmed)?.path ?? trimmed.split('?').first;
+    final match = RegExp(
+      r'/api/v1/files/([^/]+)|/files/([^/]+)',
+    ).firstMatch(path);
+    final id = (match?.group(1) ?? match?.group(2) ?? path.split('/').last)
+        .trim();
+    if (id.isEmpty) return '';
+    return _safeDecode(id);
+  }
+
+  static bool _isFilesApiUrl(String raw) {
+    final lower = raw.toLowerCase();
+    return lower.contains('/api/v1/files/') || lower.contains('/files/');
+  }
+
   /// 下载到临时目录，保留原始扩展名（QuickLook 靠扩展名/UTI 判断预览能力）。
   Future<File> _download() async {
     final fileName = _safeFileName(widget.name);
@@ -124,8 +152,32 @@ class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
       '${directory.path}/${DateTime.now().microsecondsSinceEpoch}_$fileName',
     );
     final url = widget.url;
-    final lower = url.toLowerCase();
-    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+    final api = ref.read(apiServiceProvider);
+    final fileId = _fileIdFromUrl(
+      widget.attachmentId != null && widget.attachmentId!.isNotEmpty
+          ? widget.attachmentId!
+          : url,
+    );
+
+    // 致学超脑AI：服务端文件优先走带鉴权的原始字节接口。PDF/Word/Excel
+    // 不再经过文本或 base64 转换，避免写出损坏文件导致 QuickLook 判不出 UTI。
+    final fromFilesApi =
+        (widget.attachmentId != null && widget.attachmentId!.isNotEmpty) ||
+        _isFilesApiUrl(url);
+    if (fromFilesApi && fileId.isNotEmpty && api is ApiService) {
+      try {
+        final bytes = await api.getFileBytes(fileId);
+        if (bytes.isNotEmpty) {
+          await target.writeAsBytes(bytes, flush: true);
+          return target;
+        }
+      } catch (_) {
+        // 字节接口不可用（旧服务端等）时降级到下面的路径。
+      }
+    }
+
+    final uri = Uri.tryParse(url);
+    if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
       final response = await Dio().get<List<int>>(
         url,
         options: Options(
@@ -141,14 +193,23 @@ class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
       return target;
     }
 
-    // url 不是绝对地址（Open WebUI 常见文件 id / 相对路径）：走 Files API。
-    final api = ref.read(apiServiceProvider);
+    // 实在拿不到字节才降级到文本接口；data URL（图片）按 base64 解码。
     if (api is! ApiService) {
       throw const FormatException('文件服务不可用');
     }
-    final content = await api.getFileContent(widget.attachmentId ?? url);
+    final content = await api.getFileContent(fileId.isEmpty ? url : fileId);
     if (content.isEmpty) {
       throw const FormatException('空文件');
+    }
+    if (content.startsWith('data:')) {
+      final comma = content.indexOf(',');
+      if (comma > 0 && content.substring(0, comma).contains(';base64')) {
+        await target.writeAsBytes(
+          base64Decode(content.substring(comma + 1).replaceAll('\n', '')),
+          flush: true,
+        );
+        return target;
+      }
     }
     if (_looksLikeBase64(content)) {
       await target.writeAsBytes(

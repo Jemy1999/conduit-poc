@@ -1,3 +1,4 @@
+import 'dart:convert' show utf8;
 import 'dart:io' show Directory, File, Platform;
 
 import 'package:pdfrx/pdfrx.dart';
@@ -399,16 +400,18 @@ class TerminalFilesSection extends StatelessWidget {
 Future<bool> _presentEntryWithQuickLook({
   required TerminalFileEntry entry,
   required List<int> bytes,
+  String? fileNameOverride,
 }) async {
   if (!Platform.isIOS) return false;
-  final name = _quickLookFileName(entry.displayName);
+  final name = fileNameOverride ?? _quickLookFileName(entry.displayName);
+  final title = fileNameOverride ?? entry.displayName;
   final target = File(
     '${Directory.systemTemp.path}/${DateTime.now().microsecondsSinceEpoch}_$name',
   );
   try {
     await target.writeAsBytes(bytes, flush: true);
     return await NativeImageViewerBridge.instance.present(
-      files: [NativeImageFile(path: target.path, title: entry.displayName)],
+      files: [NativeImageFile(path: target.path, title: title)],
       initialIndex: 0,
     );
   } catch (_) {
@@ -454,6 +457,24 @@ Future<void> showTerminalFilePreview(
     );
     if (shown) return;
     if (!context.mounted) return;
+  }
+
+  // 致学超脑AI：文本文件可能只有 text 没有 bytes，同样写成带 .txt 扩展名的
+  // 临时文件交给系统 QuickLook 全屏预览，而不是退化成小浮窗。失败仍走下方降级。
+  if (NativeImageViewerBridge.instance.supportsNativeViewer &&
+      (preview.bytes == null || preview.bytes!.isEmpty)) {
+    final text = preview.text;
+    if (text != null && text.isNotEmpty) {
+      var name = _quickLookFileName(entry.displayName);
+      if (!name.toLowerCase().endsWith('.txt')) name = '$name.txt';
+      final shown = await _presentEntryWithQuickLook(
+        entry: entry,
+        bytes: utf8.encode(text),
+        fileNameOverride: name,
+      );
+      if (shown) return;
+      if (!context.mounted) return;
+    }
   }
 
   final l10n = AppLocalizations.of(context)!;

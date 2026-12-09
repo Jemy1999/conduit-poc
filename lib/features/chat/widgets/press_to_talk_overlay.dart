@@ -5,7 +5,7 @@ import 'package:flutter/widgets.dart';
 /// 致学超脑AI · 全局长按语音面板（问题2）。
 ///
 /// 贴住屏幕底部的一整块渐变区域（不是浮动小框），含「松手发送，上移取消」
-/// 提示与白色声波动画。上滑超过阈值后整块渐变切换为红/橙色取消态。
+/// 提示与白色声波动画。上缘叠加弧形高光渐变，取消态整块切换为红/橙渐变。
 /// 渐变与底部安全区对齐，深色主题下依然醒目。
 class PressToTalkOverlay extends StatefulWidget {
   const PressToTalkOverlay({
@@ -56,9 +56,11 @@ class _PressToTalkOverlayState extends State<PressToTalkOverlay>
         builder: (context, _) {
           final phase = _controller.value * math.pi * 2;
           final level = widget.amplitude.clamp(0.0, 1.0);
+          // 致学超脑AI：弧形高光跟随取消态切换颜色，不改动声波与手势逻辑。
+          final Color highlight = gradientColors.first;
+          final double arcWidth = MediaQuery.sizeOf(context).width;
           return Container(
             width: double.infinity,
-            padding: EdgeInsets.fromLTRB(24, 26, 24, 20 + bottomInset),
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
@@ -78,54 +80,119 @@ class _PressToTalkOverlayState extends State<PressToTalkOverlay>
                 ),
               ],
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+            child: Stack(
+              alignment: Alignment.topCenter,
               children: <Widget>[
-                Text(
-                  widget.canceling ? '松手取消，上滑继续' : '松手发送，上移取消',
-                  style: TextStyle(
-                    color: textColor,
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 20),
-                SizedBox(
-                  height: 52,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: List<Widget>.generate(15, (i) {
-                      // 中间高、两侧低的包络，叠加正弦波形成声波。
-                      final envelope =
-                          0.35 +
-                          0.65 *
-                              math.sin((i + 1) / 16 * math.pi).abs();
-                      final wave =
-                          8 +
-                          (math.sin(phase + i * 0.55) * 0.5 + 0.5) *
-                              34 *
-                              level *
-                              envelope;
-                      return Container(
-                        width: 4,
-                        height: wave.clamp(8.0, 52.0),
-                        margin: const EdgeInsets.symmetric(horizontal: 3),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFFFFFF),
-                          borderRadius: BorderRadius.circular(2),
+                // 顶部径向光晕：让弧带向下自然过渡到面板主色。
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: 132,
+                  child: IgnorePointer(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        borderRadius: const BorderRadius.only(
+                          topLeft: Radius.circular(28),
+                          topRight: Radius.circular(28),
                         ),
-                      );
-                    }),
+                        gradient: RadialGradient(
+                          center: Alignment.topCenter,
+                          radius: 1.05,
+                          colors: <Color>[
+                            highlight.withValues(alpha: 0.55),
+                            highlight.withValues(alpha: 0.0),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
                 ),
-                const SizedBox(height: 12),
-                Text(
-                  widget.stateLabel,
-                  style: TextStyle(
-                    color: textColor,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
+                // 椭圆底缘的高光弧带，形成豆包/WorkBuddy 式弧形渐变上缘。
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: 68,
+                  child: IgnorePointer(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: <Color>[
+                            highlight.withValues(alpha: 0.80),
+                            highlight.withValues(alpha: 0.0),
+                          ],
+                        ),
+                        borderRadius: BorderRadius.only(
+                          topLeft: const Radius.circular(28),
+                          topRight: const Radius.circular(28),
+                          bottomLeft: Radius.elliptical(arcWidth / 2, 38),
+                          bottomRight: Radius.elliptical(arcWidth / 2, 38),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(24, 26, 24, 20 + bottomInset),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          widget.canceling ? '松手取消，上滑继续' : '松手发送，上移取消',
+                          style: TextStyle(
+                            color: textColor,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        SizedBox(
+                          height: 52,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: List<Widget>.generate(15, (i) {
+                              // 中间高、两侧低的包络，叠加正弦波形成声波。
+                              final envelope =
+                                  0.35 +
+                                  0.65 *
+                                      math.sin((i + 1) / 16 * math.pi).abs();
+                              final wave =
+                                  8 +
+                                  (math.sin(phase + i * 0.55) * 0.5 + 0.5) *
+                                      34 *
+                                      level *
+                                      envelope;
+                              return Container(
+                                width: 4,
+                                height: wave.clamp(8.0, 52.0),
+                                margin: const EdgeInsets.symmetric(
+                                  horizontal: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFFFFFF),
+                                  borderRadius: BorderRadius.circular(2),
+                                ),
+                              );
+                            }),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          widget.stateLabel,
+                          style: TextStyle(
+                            color: textColor,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],

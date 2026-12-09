@@ -52,7 +52,8 @@ class VoiceInputRecording {
 }
 
 class VoiceInputService implements VoiceModeInput {
-  // 问题3：所有识别链路（本机 / 云端 / VAD）都经过同一纠错器，且结果整段替换。
+  // 致学超脑AI：所有识别链路都经过同一纠错器；本机 STT 是累积全文→覆盖，
+  // 云端 VAD 分段是单段增量→去重后追加，投递给 UI 的始终是累积全文。
   static const VoiceTranscriptCorrector _transcriptCorrector =
       VoiceTranscriptCorrector();
   static const int _vadSampleRate = 16000;
@@ -1041,6 +1042,8 @@ class VoiceInputService implements VoiceModeInput {
       _completedTranscriptIsSendable =
           _currentText.trim().isNotEmpty && _receivedFinalResult;
       _isListening = false;
+      // 致学超脑AI：这里投递的是累积全文（云端分段已在 _processVadSamples
+      // 拼接），订阅端整段替换，故不再做局部拼接。
       if (_currentText.isNotEmpty &&
           (!wasUsingNativeLocalStt || !_receivedFinalResult)) {
         _textStreamController?.add(_currentText);
@@ -1411,6 +1414,28 @@ class VoiceInputService implements VoiceModeInput {
     return task;
   }
 
+  /// 云端 VAD 每段返回的是单段增量：先去掉与已有文本末尾重叠的前缀，再追加。
+  /// 投递给订阅端的始终是累积全文；本机 STT 走覆盖逻辑，不经过这里。
+  static String _appendTranscriptSegment(String previous, String segment) {
+    final next = segment.trim();
+    if (next.isEmpty) return previous;
+    final head = previous.trimRight();
+    if (head.isEmpty) return next;
+
+    // 最长前缀匹配：新段开头若与上一段末尾重合，去掉重合部分再接上，
+    // 避免「帮帮我帮我今天…」这类重复。
+    final maxOverlap = head.length < next.length ? head.length : next.length;
+    for (var length = maxOverlap; length > 0; length--) {
+      if (head.endsWith(next.substring(0, length))) {
+        final tail = next.substring(length);
+        if (tail.trim().isEmpty) return head;
+        return '$head$tail';
+      }
+    }
+    // 无重叠时用单个空格接续：连续口语应连成一句，不逐段断行。
+    return '$head $next';
+  }
+
   Future<void> _processVadSamples(List<double> samples) async {
     final speech = _listeningSpeech;
     if (speech == null || !speech.canTranscribe) return;
@@ -1427,10 +1452,10 @@ class VoiceInputService implements VoiceModeInput {
         language: _languageForServer(),
       );
 
-      // 问题3：云端 STT / VAD 分段结果统一纠错后整段替换，不向上一段追加。
+      // 问题3：云端 VAD 每段是单段增量；只纠正本段，再追加成累积全文。
       final corrected = _transcriptCorrector.correct(transcript);
       if (corrected.isNotEmpty) {
-        _currentText = corrected;
+        _currentText = _appendTranscriptSegment(_currentText, corrected);
         _completedTranscriptIsSendable = true;
         _textStreamController?.add(_currentText);
         _transcriptEventController?.add(

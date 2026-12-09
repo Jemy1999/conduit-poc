@@ -92,6 +92,29 @@ mixin _FilesApi on _ApiServiceBase {
     }
   }
 
+  /// 取回服务端文件的原始字节，供 PDF/Word/Excel 等按原格式预览。
+  /// 与 [getFileContent] 不同，这里不做 base64 或 data URL 转换，二进制保真。
+  Future<List<int>> getFileBytes(
+    String fileId, {
+    ApiAuthSnapshot? authSnapshot,
+    CancelToken? cancelToken,
+  }) async {
+    _traceApi('Fetching file bytes: $fileId');
+    final response = await _dio.get<List<int>>(
+      '/api/v1/files/$fileId/content',
+      options: _withAuthSnapshot(
+        Options(responseType: ResponseType.bytes),
+        authSnapshot,
+      ),
+      cancelToken: cancelToken,
+    );
+    final bytes = response.data;
+    if (bytes == null || bytes.isEmpty) {
+      throw const FormatException('File content response is empty.');
+    }
+    return bytes;
+  }
+
   Future<Map<String, dynamic>> getFileInfo(
     String fileId, {
     ApiAuthSnapshot? authSnapshot,

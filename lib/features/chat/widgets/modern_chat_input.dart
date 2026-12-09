@@ -4817,12 +4817,14 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
           voiceAvailable &&
           !_isRecording &&
           !_isTranscribing;
+      // 致学超脑AI：语音条是输入区主体，容器随整块按钮一起长高，避免溢出。
+      final compactControlExtent = conduitScaledControlExtent(
+        context,
+        baseExtent: _composerControlSize,
+      );
       final textFieldContent = Container(
         key: const ValueKey('compact-composer-content'),
-        height: conduitScaledControlExtent(
-          context,
-          baseExtent: _composerControlSize,
-        ),
+        height: useVoiceBar ? compactControlExtent * 1.3 : compactControlExtent,
         padding: const EdgeInsets.fromLTRB(
           _composerHorizontalInset,
           0,
@@ -4840,11 +4842,7 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
             Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                // 致学超脑AI：键盘模式最左侧紧挨加号的语音切换按钮。
-                if (voiceAvailable) ...[
-                  _buildVoiceSwitchButton(size: _composerControlSize),
-                  const SizedBox(width: Spacing.xs),
-                ],
+                // 致学超脑AI：加号仍是最左侧按钮。
                 if (_isRecording) ...[
                   _buildDictationStopButton(size: _composerControlSize),
                   const SizedBox(width: Spacing.xs),
@@ -4854,6 +4852,11 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
                     dense: true,
                     nativeActions: nativeAttachmentActions,
                   ),
+                  const SizedBox(width: Spacing.xs),
+                ],
+                // 致学超脑AI：语音切换按钮移到加号右边，打字时显示麦克风。
+                if (voiceAvailable && !_isRecording) ...[
+                  _buildVoiceSwitchButton(size: _composerControlSize),
                   const SizedBox(width: Spacing.xs),
                 ],
                 Expanded(
@@ -6673,13 +6676,23 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   }
 
   // --- 致学超脑AI：底部大语音条（豆包 / WorkBuddy 样式）---
-  /// 全宽「按住 说话」语音条：整条长按说话、上滑取消、松手纠错后发送。
-  /// 左端键盘图标切回文字输入；不挂整条 onTap，避免与长按竞争导致「按不到」。
+  /// 全宽「按住说话」整块按钮：横向拉满、大圆角、正中大字，作为输入区主体。
+  /// 左上角键盘图标切回文字输入；整条长按说话、上滑取消、松手纠错后发送。
   /// 手势挂在自身（opaque），不与 TextField 竞争。
   Widget _buildVoiceBar() {
     final theme = context.conduitTheme;
-    final Color barColor = theme.buttonPrimary;
-    final Color barTextColor = theme.buttonPrimaryText;
+    final double barHeight =
+        conduitScaledControlExtent(
+          context,
+          baseExtent: _composerControlSize,
+        ) *
+        1.3;
+    final double iconSize = conduitScaledIconExtent(context, IconSize.medium);
+    // 深灰 surface 底色只掺一点品牌色，描边用卡片边框，保持整块沉稳。
+    final Color surface = Color.alphaBlend(
+      theme.buttonPrimary.withValues(alpha: 0.10),
+      theme.surfaceContainerHighest,
+    );
     return Listener(
       behavior: HitTestBehavior.opaque,
       child: GestureDetector(
@@ -6692,50 +6705,48 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         onLongPressCancel: () => _finishPtt(cancel: true),
         child: Container(
           width: double.infinity,
+          height: barHeight,
           decoration: BoxDecoration(
-            color: Color.alphaBlend(
-              barColor.withValues(alpha: 0.12),
-              theme.surfaceContainerHighest,
-            ),
-            borderRadius: BorderRadius.circular(AppBorderRadius.round),
-            border: Border.all(color: barColor.withValues(alpha: 0.28)),
+            color: surface,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: theme.cardBorder.withValues(alpha: 0.9)),
           ),
-          padding: const EdgeInsets.symmetric(horizontal: Spacing.sm),
-          child: Row(
-            children: [
-              // 左端键盘图标：显式切回文字输入并聚焦键盘（不与长按共用）。
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  if (!mounted) return;
-                  setState(() => _voiceBarMode = false);
-                  _ensureFocusedIfEnabled();
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Spacing.xs,
-                    vertical: Spacing.xs,
-                  ),
-                  child: Icon(
-                    Platform.isIOS
-                        ? CupertinoIcons.keyboard
-                        : Icons.keyboard_outlined,
-                    color: barTextColor.withValues(alpha: Alpha.strong),
-                    size: conduitScaledIconExtent(context, IconSize.medium),
+          child: Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              // 左上角键盘图标：显式切回文字输入并聚焦键盘（不与长按共用）。
+              Positioned(
+                left: Spacing.sm,
+                top: (barHeight - iconSize) / 2 - 10,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    if (!mounted) return;
+                    setState(() => _voiceBarMode = false);
+                    _ensureFocusedIfEnabled();
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.all(Spacing.xs),
+                    child: Icon(
+                      Platform.isIOS
+                          ? CupertinoIcons.keyboard
+                          : Icons.keyboard_outlined,
+                      color: theme.textPrimary.withValues(alpha: Alpha.strong),
+                      size: iconSize,
+                    ),
                   ),
                 ),
               ),
-              const SizedBox(width: Spacing.sm),
-              Expanded(
-                child: Text(
-                  _pttActive
-                      ? (_pttCanceling ? '松开取消' : '正在聆听…松手发送')
-                      : '按住 说话',
-                  style: TextStyle(
-                    color: barTextColor,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                  ),
+              // 正中大字：整块按钮就是输入区主体，不因左侧图标而偏移。
+              Text(
+                _pttActive
+                    ? (_pttCanceling ? '松开取消' : '正在聆听…松手发送')
+                    : '按住说话',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: theme.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ],
@@ -6745,10 +6756,13 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     );
   }
 
-  /// 致学超脑AI：键盘模式下紧挨加号的语音切换按钮，点按切回「按住说话」
-  /// 并收起键盘。与语音条左端的键盘图标构成一对显式切换入口。
+  /// 致学超脑AI：紧挨加号右侧的语音切换按钮，点按切回「按住说话」
+  /// 并收起键盘。语音条模式下显示键盘图标，打字模式下显示语音/麦克风图标。
   Widget _buildVoiceSwitchButton({required double size}) {
     final theme = context.conduitTheme;
+    final IconData icon = _voiceBarMode
+        ? (Platform.isIOS ? CupertinoIcons.keyboard : Icons.keyboard_outlined)
+        : (Platform.isIOS ? CupertinoIcons.mic : Icons.mic_none);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () {
@@ -6785,7 +6799,7 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         height: size,
         child: Center(
           child: Icon(
-            Platform.isIOS ? CupertinoIcons.mic : Icons.mic_none,
+            icon,
             color: theme.iconSecondary,
             size: conduitScaledIconExtent(context, IconSize.medium),
           ),
@@ -6816,9 +6830,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       _pttTextSub = stream.listen((chunk) {
         // 问题3：textStream 每次发来的是「截至当前的完整结果」，不是增量。
         // 必须整段替换，绝不能 write/+= 累积，否则会出现「帮帮我帮我今天…」。
+        // 致学超脑AI：服务层已对每段纠错一次，这里直接用 chunk，避免重复纠错。
         _pttText.clear();
         if (chunk.isNotEmpty) {
-          _pttText.write(_voiceTranscriptCorrector.correct(chunk));
+          _pttText.write(chunk);
         }
       });
       _pttIntensitySub?.cancel();
@@ -6867,10 +6882,9 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     final raw = _pttText.toString();
     _finishPtt(cancel: cancel);
     if (cancel || raw.trim().isEmpty || !mounted) return;
-    final corrected = _voiceTranscriptCorrector.correct(raw);
-    if (corrected.isEmpty) return;
+    // 致学超脑AI：raw 已是纠错后的累积全文，不再重复纠错以免失真。
     // 任务1：写入控制器后走 PTT 专用发送链路，确保真正作为用户消息送出。
-    _controller.text = corrected;
+    _controller.text = raw.trim();
     _focusNode.unfocus();
     unawaited(_sendPttTranscript());
   }

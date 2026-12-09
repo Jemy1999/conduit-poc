@@ -68,6 +68,7 @@ import 'package:conduit_core/services/api_service.dart' show ApiService;
 import 'package:conduit/shared/widgets/chat_action_button.dart';
 
 import '../../../shared/widgets/model_avatar.dart';
+import '../../../shared/services/navigation_service.dart';
 import '../../hermes/widgets/hermes_diff_card.dart';
 import '../../hermes/widgets/hermes_error_card.dart';
 import '../../hermes/widgets/hermes_history_actions.dart';
@@ -2256,40 +2257,133 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     return values.toList(growable: false);
   }
 
-  /// 从正文 markdown 链接中找出可下载文件，兼容 Open WebUI 文件 URL。
-  List<({String name, String url})> _markdownDownloadLinks(String content) {
-    final pattern = RegExp(
-      r'\[([^\]]{1,120})\]\(((?:https?:\/\/|\/api\/v1\/files\/)[^)\s]+)\)',
-    );
+  /// 裸文件 id：只认 UUID 或长十六进制串，避免把普通长文章 slug 当附件。
+  static final RegExp _bareFileIdPattern = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+    r'|^[0-9a-fA-F]{24,32}$',
+  );
+
+  /// 产物卡片统一键：优先文件 id，否则用去掉 query/fragment 的 URL，
+  /// 避免同一文件以 id 和带参数 URL 两种形式各生成一张卡片。
+  static String _artifactKey(String? id, String rawUrl) {
+    final candidate =
+        (id != null && id.trim().isNotEmpty) ? id.trim() : rawUrl.trim();
+    return candidate.split(RegExp(r'[?#]')).first;
+  }
+
+  /// 模型给出的 URL 不可信，非法百分号转义时保留原值，不让 build 抛错。
+  static String _safeDecode(String value) {
+    try {
+      return Uri.decodeComponent(value);
+    } on FormatException {
+      return value;
+    }
+  }
+
+  /// 从绝对 URL、/api/v1/files/{id}、/files/{id} 或裸 id 中提取文件 id。
+  static String? _linkFileId(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    final path =
+        Uri.tryParse(trimmed)?.path ?? trimmed.split(RegExp(r'[?#]')).first;
+    final match = RegExp(
+      r'/api/v1/files/([^/]+)|/files/([^/]+)',
+    ).firstMatch(path);
+    final id = match?.group(1) ?? match?.group(2);
+    if (id != null && id.isNotEmpty) return _safeDecode(id);
+    final last = path.split('/').last;
+    return _bareFileIdPattern.hasMatch(last) ? _safeDecode(last) : null;
+  }
+
+  /// 从正文 markdown 链接与纯文本附件名中找出可下载文件。
+  /// 兼容 Open WebUI 的绝对 URL、/api/v1/files/{id}、/files/{id}、
+  /// 裸文件 id 与带查询参数的链接；仅有同名附件名时也补卡片。
+  List<({String name, String url, String id, int? sizeBytes})>
+  _markdownDownloadLinks(
+    String content, {
+    List<dynamic> files = const <dynamic>[],
+    List<String>? attachmentIds,
+  }) {
     final extensions = RegExp(
       r'\.(pdf|docx?|xlsx?|pptx?|txt|md|csv|rtf|zip|tar|gz)(\?|$)',
       caseSensitive: false,
     );
     final seen = <String>{};
-    final result = <({String name, String url})>[];
-    for (final match in pattern.allMatches(content)) {
-      final rawUrl = match.group(2)!;
-      if (!rawUrl.contains('/api/v1/files/') &&
-          !extensions.hasMatch(rawUrl)) {
-        continue;
-      }
-      if (!seen.add(rawUrl)) continue;
+    final result = <({String name, String url, String id, int? sizeBytes})>[];
+
+    void addLink(
+      String rawName,
+      String rawUrl, {
+      String? id,
+      int? sizeBytes,
+    }) {
+      final linkId = _artifactKey(id ?? _linkFileId(rawUrl), rawUrl);
+      if (!seen.add(linkId)) return;
       final api = ref.read(apiServiceProvider);
       final url = rawUrl.startsWith('http')
           ? rawUrl
           : api is ApiService
           ? Uri.parse(api.baseUrl).resolve(rawUrl).toString()
           : rawUrl;
-      var name = match.group(1)!.trim();
-      // QA 中风险：链接文本没有扩展名时，iOS QuickLook 判不出 UTI 会退化成
-      // 纯文本/分享面板。这里从 URL 路径补一个扩展名，保住原格式预览。
+      var name = rawName.trim();
+      // 链接文本没有扩展名时从 URL 路径补一个，保住 iOS QuickLook 的 UTI 判断。
       if (!extensions.hasMatch(name)) {
         final urlExt = extensions.firstMatch(rawUrl);
-        if (urlExt != null) {
-          name = '$name${urlExt.group(0)!}';
-        }
+        if (urlExt != null) name = '$name${urlExt.group(0)!}';
       }
-      result.add((name: name.isEmpty ? '下载文件' : name, url: url));
+      result.add((
+        name: name.isEmpty ? '下载文件' : name,
+        url: url,
+        id: linkId,
+        sizeBytes: sizeBytes,
+      ));
+    }
+
+    // 先收所有 markdown 链接，再按文件特征过滤，兼容查询参数与相对路径。
+    final pattern = RegExp(r'\[([^\]]{1,120})\]\(([^)\s]+)\)');
+    for (final match in pattern.allMatches(content)) {
+      final rawUrl = match.group(2)!;
+      // 致学超脑AI：只看 path（去掉 query），避免 slug 或查询串里含 .pdf
+      // 字样的普通文章链接被误判成附件卡片。
+      final path =
+          (Uri.tryParse(rawUrl)?.path ?? rawUrl).split(RegExp(r'[?#]')).first;
+      final lastSegment = path.split('/').last;
+      final isFile = RegExp(
+        r'/api/v1/files/[^/]+|/files/[^/]+',
+        caseSensitive: false,
+      ).hasMatch(path) ||
+          extensions.hasMatch(lastSegment) ||
+          _bareFileIdPattern.hasMatch(lastSegment);
+      if (!isFile) continue;
+      addLink(match.group(1)!, rawUrl);
+    }
+
+    // 正文只有「文件名.pdf」这类纯文本时，按服务端文件的同名补卡片。
+    final lowerContent = content.toLowerCase();
+    for (final file in files) {
+      if (file is! Map) continue;
+      final name = (file['filename'] ?? file['name'])?.toString() ?? '';
+      if (name.isEmpty || !lowerContent.contains(name.toLowerCase())) continue;
+      final fileUrl = getFileUrl(file);
+      if (fileUrl == null || fileUrl.isEmpty) continue;
+      final rawSize = file['size'];
+      addLink(
+        name,
+        fileUrl,
+        id: chatFileShownId(file) ?? fileUrl,
+        sizeBytes: rawSize is num ? rawSize.toInt() : null,
+      );
+    }
+
+    // 只剩 attachment id 的附件：按正文出现的附件名顺序补卡片。
+    final mentionedNames = RegExp(
+      r'[^\s，,。；;、()\[\]「」<>]{1,120}\.'
+      r'(pdf|docx?|xlsx?|pptx?|txt|md|csv|rtf|zip|tar|gz)',
+      caseSensitive: false,
+    ).allMatches(content).map((match) => match.group(0)!.trim()).toList();
+    for (final id in attachmentIds ?? const <String>[]) {
+      if (mentionedNames.isEmpty) break;
+      if (seen.contains(id)) continue;
+      addLink(mentionedNames.removeAt(0), id, id: id);
     }
     return result;
   }
@@ -2420,10 +2514,26 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     final nonImageFiles = filesArray
         .where((file) => !isImageFile(file) && !isVideoFile(file))
         .toList();
+    // 已有卡片的文件不再重复生成；正文里的其它附件统一补成可点卡片。
+    final existingIds = <String>{
+      for (final file in nonImageFiles)
+        if (getFileUrl(file) != null)
+          _artifactKey(chatFileShownId(file), getFileUrl(file)!),
+    };
+    final links = _markdownDownloadLinks(
+      _displayedContent,
+      files: filesArray,
+      attachmentIds: widget.message.attachmentIds,
+    ).where((link) => !existingIds.contains(link.id)).toList();
     final artifactTiles = <Widget>[
       ..._buildNonImageFiles(nonImageFiles),
-      for (final link in _markdownDownloadLinks(_displayedContent))
-        DownloadableLinkTile(name: link.name, url: link.url),
+      for (final link in links)
+        DownloadableLinkTile(
+          name: link.name,
+          url: link.url,
+          attachmentId: link.id,
+          sizeBytes: link.sizeBytes,
+        ),
     ];
     if (artifactTiles.isNotEmpty) {
       if (children.isNotEmpty) children.add(const SizedBox(height: Spacing.sm));
@@ -2448,60 +2558,70 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     );
   }
 
-  /// 任务B：「全部产物 (N) >」入口，点击后用 bottom sheet 展示该消息的全部产物。
+  /// 致学超脑AI：「全部产物 (N) >」主点击直达资料库目录，与侧边栏一致；
+  /// 长按保留原来的 bottom sheet 作为备选入口。
   Widget _buildAllArtifactsRow(List<Widget> artifacts) {
     final color = context.conduitTheme.buttonPrimary;
+    final label = '全部产物 (${artifacts.length})';
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: () => showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        builder: (sheetContext) => SafeArea(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.of(sheetContext).size.height * 0.8,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Spacing.md,
-                    vertical: Spacing.sm,
-                  ),
-                  child: Text(
-                    '全部产物 (${artifacts.length})',
-                    style: AppTypography.labelStyle.copyWith(
-                      color: context.conduitTheme.textPrimary,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                Expanded(
-                  child: ListView.builder(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: Spacing.md,
-                    ),
-                    itemCount: artifacts.length,
-                    itemBuilder: (_, index) => artifacts[index],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
+      onTap: () {
+        if (NavigationService.currentRoute != Routes.terminal) {
+          NavigationService.router.go(Routes.terminal);
+        }
+      },
+      onLongPress: () => _showAllArtifactsSheet(artifacts, label),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
         child: Row(
           children: <Widget>[
             Text(
-              '全部产物 (${artifacts.length})',
+              label,
               style: AppTypography.labelMediumStyle.copyWith(color: color),
             ),
             const SizedBox(width: 4),
             Icon(Icons.chevron_right, size: 16, color: color),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// 备选入口：在当前消息内展开全部产物卡片。
+  void _showAllArtifactsSheet(List<Widget> artifacts, String label) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(sheetContext).size.height * 0.8,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Spacing.md,
+                  vertical: Spacing.sm,
+                ),
+                child: Text(
+                  label,
+                  style: AppTypography.labelStyle.copyWith(
+                    color: context.conduitTheme.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Expanded(
+                child: ListView.builder(
+                  padding: const EdgeInsets.symmetric(horizontal: Spacing.md),
+                  itemCount: artifacts.length,
+                  itemBuilder: (_, index) => artifacts[index],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
