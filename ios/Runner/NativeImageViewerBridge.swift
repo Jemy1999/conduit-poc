@@ -135,7 +135,8 @@ final class NativeImageViewerBridge: NSObject, ConduitBridge, NativeImageViewerH
             "gif", "webp", "heic", "zip"
         ]
         let hasRecognizedExtension = items.allSatisfy { item in
-            knownExtensions.contains((item.url.pathExtension as NSString).lowercased)
+            guard let url = item.previewItemURL else { return false }
+            return knownExtensions.contains((url.pathExtension as NSString).lowercased)
         }
         guard hasRecognizedExtension else {
             completion(.failure(PigeonError(
