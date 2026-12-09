@@ -1257,7 +1257,7 @@
   "chatSaved": "聊天已保存到历史记录",
   "chatSaveFailed": "无法保存聊天",
   "sidebarChatsTab": "聊天",
-  "sidebarTerminalTab": "终端",
+  "sidebarTerminalTab": "资料库",
   "@sidebarTerminalTab": {
     "description": "Label for the Terminal tab in the sidebar"
   },

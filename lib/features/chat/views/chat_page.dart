@@ -55,10 +55,7 @@ import 'package:conduit_core/features/direct_connections/services/direct_chat_br
 import 'package:conduit_core/features/direct_connections/services/direct_model_registry.dart';
 import 'package:conduit_core/features/terminal/models/terminal_agent_model.dart'
     show isTerminalAgentModelId, terminalAgentDisplayName;
-import 'package:conduit_core/features/terminal/providers/computer_providers.dart';
-
 import '../../direct_connections/widgets/direct_mcp_message_interactions.dart';
-import '../../terminal/widgets/computer_page.dart';
 
 import 'package:conduit_core/features/chat/providers/chat_providers.dart';
 import 'package:conduit_core/features/chat/composer/openwebui_prompt_answers.dart';
@@ -92,6 +89,7 @@ import '../widgets/live_connection_button.dart';
 import '../../librechat/widgets/librechat_prompt_overlay.dart';
 import '../../navigation/providers/chat_back_provider.dart';
 import '../../navigation/utils/chat_list_back.dart';
+import '../../../shared/services/navigation_service.dart';
 
 import 'package:conduit_core/utils/debug_logger.dart';
 import 'package:conduit_core/features/direct_connections/services/model_logo_catalog.dart'
@@ -5184,8 +5182,9 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     );
   }
 
-  /// Opens the live Desktop or Browser of the chat's terminal. Shown whenever
-  /// the selected terminal offers one; discovering that never starts it.
+  /// 致学超脑AI：顶部按钮改为打开「资料库」（与侧边栏同一路由）。
+  /// 放宽远程桌面可用性门槛：资料库是本地文件浏览，不依赖远程桌面，
+  /// 手机上也稳定显示，绝不因能力探测失败而让按钮消失。
   _ChatToolbarActionDescriptor? _buildComputerToolbarAction({
     required BuildContext context,
     required bool isHermes,
@@ -5195,25 +5194,22 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     if (isHermes ||
         (selectedModel != null &&
             (isLibreChatModel(selectedModel) ||
-                hasReservedDirectIdentity(selectedModel))) ||
-        !ref.watch(computerAvailableProvider)) {
+                hasReservedDirectIdentity(selectedModel)))) {
       return null;
     }
     return _buildChatToolbarIconAction(
       id: 'computer',
       key: const ValueKey('chat-computer-button'),
-      icon: Platform.isIOS
-          ? CupertinoIcons.desktopcomputer
-          : Icons.desktop_windows_outlined,
-      // The outline display, in the header glyphs' one outline family; the
-      // filled desktopcomputer screen read heavier than its neighbours.
-      iosSymbol: 'display',
-      accessibilityLabel: AppLocalizations.of(context)!.computerTitle,
+      icon: Platform.isIOS ? CupertinoIcons.folder : Icons.folder_outlined,
+      iosSymbol: 'folder',
+      accessibilityLabel: AppLocalizations.of(context)!.sidebarTerminalTab,
       labelFlutterButton: true,
       tintColor: tintColor,
       onPressed: () {
         _dismissComposerFocus();
-        unawaited(openComputerWorkspace(context, ref));
+        if (NavigationService.currentRoute != Routes.terminal) {
+          NavigationService.router.go(Routes.terminal);
+        }
       },
     );
   }

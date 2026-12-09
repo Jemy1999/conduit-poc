@@ -1,8 +1,12 @@
+import 'dart:io' show Directory, File, Platform;
+
 import 'package:pdfrx/pdfrx.dart';
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../chat/services/native_image_viewer_bridge.dart'
+    show NativeImageFile, NativeImageViewerBridge;
 import '../../../shared/services/raster_media_policy.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../shared/theme/theme_extensions.dart';
@@ -389,6 +393,40 @@ class TerminalFilesSection extends StatelessWidget {
   }
 }
 
+/// 致学超脑AI：把资料库文件字节写到系统临时目录并交给 iOS QuickLook。
+/// 文件名务必保留原始扩展名（.pdf/.docx/.xlsx/.png ...），QuickLook 靠
+/// 扩展名/UTI 识别文档类型；返回 false 表示未展示，调用方降级到 Flutter 预览。
+Future<bool> _presentEntryWithQuickLook({
+  required TerminalFileEntry entry,
+  required List<int> bytes,
+}) async {
+  if (!Platform.isIOS) return false;
+  final name = _quickLookFileName(entry.displayName);
+  final target = File(
+    '${Directory.systemTemp.path}/${DateTime.now().microsecondsSinceEpoch}_$name',
+  );
+  try {
+    await target.writeAsBytes(bytes, flush: true);
+    return await NativeImageViewerBridge.instance.present(
+      files: [NativeImageFile(path: target.path, title: entry.displayName)],
+      initialIndex: 0,
+    );
+  } catch (_) {
+    return false;
+  }
+}
+
+/// 只保留文件名里的合法字符并保留扩展名，避免路径分隔符和双写扩展名。
+String _quickLookFileName(String displayName) {
+  final sanitized = displayName
+      .replaceAll(RegExp(r'[/\\:*?"<>|\x00-\x1F]'), '_')
+      .trim();
+  if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
+    return 'preview';
+  }
+  return sanitized;
+}
+
 Future<void> showTerminalFilePreview(
   BuildContext context,
   TerminalCoordinator coordinator,
@@ -403,6 +441,21 @@ Future<void> showTerminalFilePreview(
   if (preview == null || !context.mounted || isCurrent?.call() == false) {
     return;
   }
+
+  // 致学超脑AI：iOS 上把文件字节写成带正确扩展名的临时文件，交给系统
+  // QuickLook 全屏保真预览（PDF/Word/Excel/图片均可缩放、分页）。
+  // present 返回 false 时降级到下面的 Flutter 预览，绝不留空白。
+  if (preview.bytes != null &&
+      preview.bytes!.isNotEmpty &&
+      NativeImageViewerBridge.instance.supportsNativeViewer) {
+    final shown = await _presentEntryWithQuickLook(
+      entry: entry,
+      bytes: preview.bytes!,
+    );
+    if (shown) return;
+    if (!context.mounted) return;
+  }
+
   final l10n = AppLocalizations.of(context)!;
 
   final navigator = Navigator.of(context, rootNavigator: true);

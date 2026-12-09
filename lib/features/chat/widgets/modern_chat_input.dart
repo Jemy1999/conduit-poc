@@ -715,9 +715,9 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   OverlayEntry? _pttOverlayEntry;
   double _pttAmplitude = 0.0;
   static const _voiceTranscriptCorrector = VoiceTranscriptCorrector();
-  // 任务1：默认显示正常文字输入框（+ / 占位文字 / 麦克风 / 白色声波按钮），
-  // 不再默认显示「按住 说话」胶囊条。
-  bool _voiceBarMode = false;
+  // 致学超脑AI：默认进入「按住说话」整条语音模式；点左端键盘图标切到打字，
+  // 打字模式加号旁的语音图标再切回来（显式按钮切换，不再依赖手势判别）。
+  bool _voiceBarMode = true;
 
   // 任务2：输入区上方已选技能标签，发送时作为技能命令随文本一起送出。
   List<WorkspaceSkillSummary> _selectedSkills =
@@ -1188,17 +1188,18 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     }
   }
 
-  /// 任务1：长按语音识别完成后，把文本真正作为一条用户消息送出。
+  /// 任务5：长按语音识别完成后，把文本真正作为一条用户消息送出。
   ///
-  /// PTT 不经过点按听写的 `_startVoice` 流程，`_startingVoice`/`_isRecording`/
-  /// `_isTranscribing` 可能残留为真，让 `_sendMessage()` 在第一行直接 return，
-  /// 表现就是「文字显示了但没提交」。这里绕开这些语音状态守卫，只保留
-  /// 启用、附件上传这些真正必要的发送条件。
+  /// 根因：旧实现在 `_queuesInsteadOfSending`（回答生成中）时无条件
+  /// `_queueDraft()` 后 `return`。一旦队列拒绝入队（enqueue 返回 null，例如
+  /// 当前路由不可排队/会话 owner 不匹配），或 offer 与 isChatStreaming 两个
+  /// provider 判断不同步，文字就静静停在输入框——既不入队也不发送，这正是
+  /// 「语音说完没反应、键盘点发送却正常思考」的差异所在。
   ///
-  /// 任务A：上一轮回复仍在 streaming 时，原实现直接 `return` 丢弃文字——
-  /// 这正是「第二次说话才有反应」的根因。现在绝不丢字：先尝试项目现有的
-  /// 「生成中排队下一条」机制；没有可用队列时等待 streaming 结束再发
-  /// （最多 8 秒，超时后照样发送），保证文字不会永久停在输入框。
+  /// 修复：非 streaming 时直接走与手动点发送完全相同的落地入口
+  /// [_commitPttSend]（onSendDraft/onSendMessage + 清空输入区 + 进入思考态），
+  /// 绝不依赖可能不落地的排队路径；streaming 时绝不丢字——只有入队确实清空
+  /// 输入区才算成功，否则给可见反馈并等待上一轮结束后直发。
   Future<void> _sendPttTranscript() async {
     if (!mounted || !widget.enabled) return;
     final text = _controller.text.trim();
@@ -1210,37 +1211,49 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       return;
     }
 
-    if (ref.read(isChatStreamingProvider)) {
-      // 优先复用现有的 busy-turn 排队机制：入队成功会清空输入框，
-      // 由队列在上一轮结束后自动发送。
-      if (_queuesInsteadOfSending) {
-        _queueDraft();
-        _clearSelectedSkills();
-        if (!mounted || _controller.text.trim().isEmpty) return;
-        // 入队失败（例如当前会话没有可用队列）时继续走等待/直发路径。
-      }
-      // 没有可用队列：等上一轮生成结束。用短轮询而非监听器，退出路径单一、
-      // 不会因 widget 销毁而残留订阅；8 秒是安全上限，超时后仍发送。
-      final deadline = DateTime.now().add(const Duration(seconds: 8));
-      while (mounted &&
-          ref.read(isChatStreamingProvider) &&
-          DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      }
-      if (!mounted || !widget.enabled) return;
-      // 等待期间用户可能改动了内容：以输入框当前值为准，空了才放弃。
-      if (_controller.text.trim().isEmpty) return;
-      // 到达这里说明 streaming 已结束（或已超时）：直接发送，绝不让文字停住。
-      // 这条路径和手动发送完全相同，因此消息落地后会立刻进入思考态。
+    if (!ref.read(isChatStreamingProvider)) {
+      // 空闲：与手动点发送同一入口，立即落地并进入思考态。
+      // 不经过 _queueDraft，避免排队路径静默吞掉这条消息。
       _commitPttSend();
       return;
     }
 
+    // 上一轮仍在生成：绝不丢字。
     if (_queuesInsteadOfSending) {
       _queueDraft();
-      _clearSelectedSkills();
-      return;
+      if (!mounted) return;
+      if (_controller.text.trim().isEmpty) {
+        // 入队成功（输入区已被清空）：队列会在上一轮结束后自动发送。
+        _clearSelectedSkills();
+        if (mounted) {
+          AdaptiveSnackBar.show(
+            context,
+            message: '语音已排队，将在当前回答结束后发送',
+            type: AdaptiveSnackBarType.info,
+          );
+        }
+        return;
+      }
+      // 入队失败（输入区仍有文字）：继续走下面的等待 + 直发路径。
     }
+
+    // 无可用队列或入队失败：给可见反馈，等待上一轮结束后直发，不丢字。
+    if (mounted) {
+      AdaptiveSnackBar.show(
+        context,
+        message: '语音已识别，正在发送…',
+        type: AdaptiveSnackBarType.info,
+      );
+    }
+    final deadline = DateTime.now().add(const Duration(seconds: 8));
+    while (mounted &&
+        ref.read(isChatStreamingProvider) &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (!mounted || !widget.enabled) return;
+    // 等待期间若已被队列接管并清空，就不再重复发送。
+    if (_controller.text.trim().isEmpty) return;
     _commitPttSend();
   }
 
@@ -3738,16 +3751,6 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       backgroundColor: theme.surfaceContainerHighest,
       builder: (sheetContext) {
         void close() => Navigator.of(sheetContext).pop<void>();
-        void notReady(String label) {
-          close();
-          if (mounted) {
-            AdaptiveSnackBar.show(
-              context,
-              message: '$label 暂未接入',
-              type: AdaptiveSnackBarType.info,
-            );
-          }
-        }
 
         return SafeArea(
           child: Padding(
@@ -3801,13 +3804,6 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
                 const SizedBox(height: 12),
                 _plusListRow(
                   icon: Platform.isIOS
-                      ? CupertinoIcons.person_2
-                      : Icons.group_outlined,
-                  label: '专家',
-                  onTap: () => notReady('专家'),
-                ),
-                _plusListRow(
-                  icon: Platform.isIOS
                       ? CupertinoIcons.sparkles
                       : Icons.auto_awesome_outlined,
                   label: '技能',
@@ -3815,27 +3811,6 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
                     close();
                     unawaited(_openSkillsSheet());
                   },
-                ),
-                _plusListRow(
-                  icon: Platform.isIOS
-                      ? CupertinoIcons.link
-                      : Icons.link_outlined,
-                  label: '连接器',
-                  onTap: () => notReady('连接器'),
-                ),
-                _plusListRow(
-                  icon: Platform.isIOS
-                      ? CupertinoIcons.alarm
-                      : Icons.schedule_outlined,
-                  label: '定时任务',
-                  onTap: () => notReady('定时任务'),
-                ),
-                _plusListRow(
-                  icon: Platform.isIOS
-                      ? CupertinoIcons.mic
-                      : Icons.mic_none,
-                  label: '录音笔',
-                  onTap: () => notReady('录音笔'),
                 ),
               ],
             ),
@@ -4865,6 +4840,11 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
             Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
+                // 致学超脑AI：键盘模式最左侧紧挨加号的语音切换按钮。
+                if (voiceAvailable) ...[
+                  _buildVoiceSwitchButton(size: _composerControlSize),
+                  const SizedBox(width: Spacing.xs),
+                ],
                 if (_isRecording) ...[
                   _buildDictationStopButton(size: _composerControlSize),
                   const SizedBox(width: Spacing.xs),
@@ -4954,22 +4934,8 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     if (!useVoiceBar) {
       shell = _wrapIosSurfaceShadow(shell, borderRadius: shellRadius);
     }
-    // 致学超脑AI：在输入容器外层挂全局长按手势（与现有 tap 听写并存）。
-    shell = Listener(
-      onPointerDown: (_) {
-        // 长按由 GestureDetector 识别；此处仅记录，不抢 tap。
-      },
-      child: GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        onLongPressStart: (details) => unawaited(_startPtt()),
-        onLongPressMoveUpdate: (details) => _movePtt(
-          details.offsetFromOrigin.dy,
-        ),
-        onLongPressEnd: (details) => unawaited(_endPtt()),
-        onLongPressCancel: () => _finishPtt(cancel: true),
-        child: shell,
-      ),
-    );
+    // 致学超脑AI：移除外层 shell 的长按手势，完全依赖语音条自身的长按，
+    // 避免打字模式（键盘 Row 含 TextField）下外层长按误触发 PTT。
 
     // Wrap with padding for floating effect, accounting for safe area
     final bottomPadding = _composerBottomPadding(context);
@@ -6707,8 +6673,9 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   }
 
   // --- 致学超脑AI：底部大语音条（豆包 / WorkBuddy 样式）---
-  /// 全宽「按住 说话」语音条：长按说话、上滑取消、松手纠错后发送；
-  /// 右端键盘图标切回文字输入。手势挂在自身（opaque），不与 TextField 竞争。
+  /// 全宽「按住 说话」语音条：整条长按说话、上滑取消、松手纠错后发送。
+  /// 左端键盘图标切回文字输入；不挂整条 onTap，避免与长按竞争导致「按不到」。
+  /// 手势挂在自身（opaque），不与 TextField 竞争。
   Widget _buildVoiceBar() {
     final theme = context.conduitTheme;
     final Color barColor = theme.buttonPrimary;
@@ -6717,12 +6684,6 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       behavior: HitTestBehavior.opaque,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        // 问题1：轻按语音条 = 切回文字输入并弹出键盘；长按才进入语音听写。
-        onTap: () {
-          if (!mounted) return;
-          setState(() => _voiceBarMode = false);
-          _ensureFocusedIfEnabled();
-        },
         onLongPressStart: (_) => unawaited(_startPtt()),
         onLongPressMoveUpdate: (details) => _movePtt(
           details.offsetFromOrigin.dy,
@@ -6742,10 +6703,27 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
           padding: const EdgeInsets.symmetric(horizontal: Spacing.sm),
           child: Row(
             children: [
-              Icon(
-                Platform.isIOS ? CupertinoIcons.mic_fill : Icons.mic,
-                color: barColor,
-                size: conduitScaledIconExtent(context, IconSize.medium),
+              // 左端键盘图标：显式切回文字输入并聚焦键盘（不与长按共用）。
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  if (!mounted) return;
+                  setState(() => _voiceBarMode = false);
+                  _ensureFocusedIfEnabled();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Spacing.xs,
+                    vertical: Spacing.xs,
+                  ),
+                  child: Icon(
+                    Platform.isIOS
+                        ? CupertinoIcons.keyboard
+                        : Icons.keyboard_outlined,
+                    color: barTextColor.withValues(alpha: Alpha.strong),
+                    size: conduitScaledIconExtent(context, IconSize.medium),
+                  ),
+                ),
               ),
               const SizedBox(width: Spacing.sm),
               Expanded(
@@ -6760,25 +6738,56 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
                   ),
                 ),
               ),
-              // 切回文字输入
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => setState(() => _voiceBarMode = false),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Spacing.sm,
-                    vertical: Spacing.xs,
-                  ),
-                  child: Icon(
-                    Platform.isIOS
-                        ? CupertinoIcons.keyboard
-                        : Icons.keyboard_outlined,
-                    color: barTextColor.withValues(alpha: Alpha.strong),
-                    size: conduitScaledIconExtent(context, IconSize.medium),
-                  ),
-                ),
-              ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 致学超脑AI：键盘模式下紧挨加号的语音切换按钮，点按切回「按住说话」
+  /// 并收起键盘。与语音条左端的键盘图标构成一对显式切换入口。
+  Widget _buildVoiceSwitchButton({required double size}) {
+    final theme = context.conduitTheme;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        if (!mounted) return;
+        // 质量反馈增量：有文字时先清空文字（保留附件），否则 _hasText 仍为
+        // true，useVoiceBar 的 !_hasText 不成立，点了语音图标会「没反应」。
+        final hadText = _controller.text.trim().isNotEmpty;
+        if (hadText) {
+          _controller.clearMentions();
+          _controller.clear();
+        }
+        setState(() {
+          _voiceBarMode = true;
+          // 双保险：即便 composer listener 因 deactivated 提前返回，
+          // 也保证 useVoiceBar 的 !_hasText 条件成立。
+          if (hadText) _hasText = false;
+        });
+        _focusNode.unfocus();
+        try {
+          SystemChannels.textInput.invokeMethod('TextInput.hide');
+        } catch (_) {
+          // 收起键盘失败不影响模式切换。
+        }
+        if (hadText && mounted) {
+          AdaptiveSnackBar.show(
+            context,
+            message: '已切换到按住说话',
+            type: AdaptiveSnackBarType.info,
+          );
+        }
+      },
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: Center(
+          child: Icon(
+            Platform.isIOS ? CupertinoIcons.mic : Icons.mic_none,
+            color: theme.iconSecondary,
+            size: conduitScaledIconExtent(context, IconSize.medium),
           ),
         ),
       ),
