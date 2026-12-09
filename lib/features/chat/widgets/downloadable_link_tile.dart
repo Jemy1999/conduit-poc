@@ -15,7 +15,7 @@ import 'package:conduit_core/services/api_service.dart' show ApiService;
 import '../services/native_image_viewer_bridge.dart'
     show NativeImageFile, NativeImageViewerBridge;
 
-/// 任务B：回答底部的 WorkBuddy 风格产物卡片。
+/// 任务B：回答底部的致学风格产物卡片。
 ///
 /// 深色圆角卡片：左侧彩色格式标记 + 文件名 + 「<文档/文件/图片>产物 · <大小>」
 /// 副标题 + 右侧 ↗。轻点卡片按原格式预览（iOS QuickLook），长按或下载按钮
@@ -55,7 +55,7 @@ class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
     return cleaned.isEmpty ? 'download' : cleaned;
   }
 
-  /// 17B / 215.3KB / 2.1MB，与 WorkBuddy 产物副标题一致。
+  /// 17B / 215.3KB / 2.1MB，与致学产物副标题一致。
   static String _readableSize(int bytes) {
     if (bytes < 1024) return '${bytes}B';
     if (bytes < 1024 * 1024) {
@@ -125,18 +125,59 @@ class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
     }
   }
 
-  /// 从绝对 URL、/api/v1/files/{id}、/files/{id} 或裸 id 中取出文件 id。
+  /// 严格清洗为最后一段裸文件 id：去 fragment/query、去 /content 后缀，兼容
+  /// /api/v1/files/{id}、/files/{id}、Open WebUI 短 id 与裸 id。返回值已编码，
+  /// 可直接拼进 getFileBytes 的 /api/v1/files/{id}/content，不会带斜杠或 query。
   static String _fileIdFromUrl(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
-    final path = Uri.tryParse(trimmed)?.path ?? trimmed.split('?').first;
-    final match = RegExp(
-      r'/api/v1/files/([^/]+)|/files/([^/]+)',
-    ).firstMatch(path);
-    final id = (match?.group(1) ?? match?.group(2) ?? path.split('/').last)
+    final uri = Uri.tryParse(trimmed);
+    String path;
+    if (uri != null && uri.hasScheme) {
+      path = uri.path;
+    } else {
+      path = trimmed.split(RegExp(r'[?#]')).first;
+    }
+    // 兼容以 /content 结尾的下载链接，避免把 "content" 当成文件 id。
+    if (path.endsWith('/content')) {
+      path = path.substring(0, path.length - '/content'.length);
+    }
+    final match = RegExp(r'/(?:api/v1/)?files/([^/]+)').firstMatch(path);
+    final segments = path.split('/').where((s) => s.isNotEmpty).toList();
+    final segment = (match?.group(1) ??
+            (segments.isEmpty ? '' : segments.last))
         .trim();
-    if (id.isEmpty) return '';
-    return _safeDecode(id);
+    if (segment.isEmpty) return '';
+    return Uri.encodeComponent(_safeDecode(segment));
+  }
+
+  /// 需要按二进制魔数保真的产物类型（鉴权失败最常见返回 JSON/HTML）。
+  static bool _isBinaryArtifact(String fileName) {
+    final lower = fileName.toLowerCase();
+    return lower.endsWith('.pdf') ||
+        lower.endsWith('.zip') ||
+        lower.endsWith('.docx') ||
+        lower.endsWith('.xlsx') ||
+        lower.endsWith('.pptx');
+  }
+
+  /// 写出前校验魔数，避免把鉴权错误体落盘导致 QuickLook 判不出 UTI、
+  /// 用户感知为「点了没反应」。
+  static void _ensureBinaryLooksRight(List<int> bytes, String fileName) {
+    if (!_isBinaryArtifact(fileName)) return;
+    if (bytes.isEmpty) {
+      throw const FormatException('文件内容为空，无法预览');
+    }
+    final head = String.fromCharCodes(bytes.take(8));
+    final isPdf = fileName.toLowerCase().endsWith('.pdf');
+    final valid = isPdf ? head.startsWith('%PDF') : head.startsWith('PK');
+    if (!valid) {
+      throw FormatException(
+        isPdf
+            ? '下载内容不是有效的 PDF（可能鉴权失败）'
+            : '下载内容不是有效的 Office/压缩包（可能鉴权失败）',
+      );
+    }
   }
 
   static bool _isFilesApiUrl(String raw) {
@@ -153,11 +194,13 @@ class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
     );
     final url = widget.url;
     final api = ref.read(apiServiceProvider);
-    final fileId = _fileIdFromUrl(
+    String fileId = _fileIdFromUrl(
       widget.attachmentId != null && widget.attachmentId!.isNotEmpty
           ? widget.attachmentId!
           : url,
     );
+    // 致学超脑AI：attachmentId 提取不出裸 id 时回退到 URL，避免拼错接口路径。
+    if (fileId.isEmpty) fileId = _fileIdFromUrl(url);
 
     // 致学超脑AI：服务端文件优先走带鉴权的原始字节接口。PDF/Word/Excel
     // 不再经过文本或 base64 转换，避免写出损坏文件导致 QuickLook 判不出 UTI。
@@ -168,6 +211,7 @@ class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
       try {
         final bytes = await api.getFileBytes(fileId);
         if (bytes.isNotEmpty) {
+          _ensureBinaryLooksRight(bytes, fileName);
           await target.writeAsBytes(bytes, flush: true);
           return target;
         }
@@ -189,6 +233,7 @@ class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
       if (bytes == null || bytes.isEmpty) {
         throw const FormatException('空文件');
       }
+      _ensureBinaryLooksRight(bytes, fileName);
       await target.writeAsBytes(bytes, flush: true);
       return target;
     }
@@ -212,11 +257,14 @@ class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
       }
     }
     if (_looksLikeBase64(content)) {
-      await target.writeAsBytes(
-        base64Decode(content.replaceAll('\n', '')),
-        flush: true,
-      );
+      final decoded = base64Decode(content.replaceAll('\n', ''));
+      _ensureBinaryLooksRight(decoded, fileName);
+      await target.writeAsBytes(decoded, flush: true);
     } else {
+      // 致学超脑AI：二进制附件绝不能写出纯文本错误体。
+      if (_isBinaryArtifact(fileName)) {
+        throw const FormatException('下载内容不是有效的二进制文件（可能鉴权失败）');
+      }
       await target.writeAsString(content, flush: true);
     }
     return target;

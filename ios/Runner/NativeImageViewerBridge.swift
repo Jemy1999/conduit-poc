@@ -127,12 +127,32 @@ final class NativeImageViewerBridge: NSObject, ConduitBridge, NativeImageViewerH
             return
         }
 
+        // 致学超脑AI：仅对「有可识别扩展名」或「文件不存在」保留失败路径；
+        // 有扩展名的文档即使 canPreview 返回 false 也交给 QL 自己渲染。
+        let knownExtensions: Set<String> = [
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+            "txt", "md", "rtf", "csv", "png", "jpg", "jpeg",
+            "gif", "webp", "heic", "zip"
+        ]
+        let hasRecognizedExtension = items.allSatisfy { item in
+            knownExtensions.contains((item.url.pathExtension as NSString).lowercased)
+        }
+        guard hasRecognizedExtension else {
+            completion(.failure(PigeonError(
+                code: "INVALID_ARGS",
+                message: "Image viewer files have no recognized extension",
+                details: nil
+            )))
+            return
+        }
+
+        // 致学超脑AI：不再用 QLPreviewController.canPreview 做硬否决。带可识别
+        // 扩展名的附件一律交给 QuickLook 自行判断与渲染（它通常能渲染
+        // canPreview 返回 false 的文档），避免 Dart 侧静默降级到分享面板、
+        // 让用户感觉「点了没反应」。文件是否存在已在上面过滤。
         guard let presenter = topViewController(),
               presenter.viewIfLoaded?.window != nil,
-              !presenter.isBeingDismissed,
-              // A page Quick Look cannot render would show blank, so let the
-              // Flutter viewer handle the whole gallery instead.
-              items.allSatisfy({ QLPreviewController.canPreview($0) })
+              !presenter.isBeingDismissed
         else {
             completion(.failure(PigeonError(
                 code: "PRESENTATION_FAILED",

@@ -38,15 +38,15 @@ class _PressToTalkOverlayState extends State<PressToTalkOverlay>
 
   @override
   Widget build(BuildContext context) {
-    // 问题2：WorkBuddy 风格青绿渐变；取消态改为醒目红橙渐变。
+    // 致学超脑AI：语音面板非取消态改为蓝色系渐变，上半部分叠蓝色半透明发光；
+    // 取消态保持醒目红橙渐变，用户一眼可分辨「松手取消」。
     final List<Color> gradientColors = widget.canceling
         ? const <Color>[Color(0xFFFF7A6B), Color(0xFFE53935), Color(0xFFB71C1C)]
-        : const <Color>[Color(0xFF5FE3C0), Color(0xFF20C9A6), Color(0xFF0EA5A4)];
+        : const <Color>[Color(0xFF5B9DFF), Color(0xFF2E7CF6), Color(0xFF1E5FD8)];
 
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-    final Color textColor = widget.canceling
-        ? const Color(0xFFFFFFFF)
-        : const Color(0xFF06231F);
+    // 深蓝底上用白字保证对比度（原青绿底用的深绿字在蓝色上不可读）。
+    const Color textColor = Color(0xFFFFFFFF);
 
     // 只挡住底部渐变区域，上半屏保持可点击（上滑取消手势仍由 composer 处理）。
     return Align(
@@ -78,6 +78,13 @@ class _PressToTalkOverlayState extends State<PressToTalkOverlay>
                   blurRadius: 24,
                   offset: const Offset(0, -6),
                 ),
+                // 致学超脑AI：额外叠一层柔和蓝色 glow，让顶部半透明发光更明显。
+                BoxShadow(
+                  color: highlight.withValues(alpha: 0.32),
+                  blurRadius: 44,
+                  spreadRadius: 2,
+                  offset: const Offset(0, -12),
+                ),
               ],
             ),
             child: Stack(
@@ -100,7 +107,7 @@ class _PressToTalkOverlayState extends State<PressToTalkOverlay>
                           center: Alignment.topCenter,
                           radius: 1.05,
                           colors: <Color>[
-                            highlight.withValues(alpha: 0.55),
+                            highlight.withValues(alpha: 0.78),
                             highlight.withValues(alpha: 0.0),
                           ],
                         ),
@@ -108,7 +115,7 @@ class _PressToTalkOverlayState extends State<PressToTalkOverlay>
                     ),
                   ),
                 ),
-                // 椭圆底缘的高光弧带，形成豆包/WorkBuddy 式弧形渐变上缘。
+                // 椭圆底缘的高光弧带，形成致学式弧形渐变上缘。
                 Positioned(
                   top: 0,
                   left: 0,
@@ -121,7 +128,7 @@ class _PressToTalkOverlayState extends State<PressToTalkOverlay>
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
                           colors: <Color>[
-                            highlight.withValues(alpha: 0.80),
+                            highlight.withValues(alpha: 0.95),
                             highlight.withValues(alpha: 0.0),
                           ],
                         ),
@@ -131,6 +138,14 @@ class _PressToTalkOverlayState extends State<PressToTalkOverlay>
                           bottomLeft: Radius.elliptical(arcWidth / 2, 38),
                           bottomRight: Radius.elliptical(arcWidth / 2, 38),
                         ),
+                        // 致学超脑AI：弧带下缘再补一层蓝色柔光，做「上半发光」。
+                        boxShadow: <BoxShadow>[
+                          BoxShadow(
+                            color: highlight.withValues(alpha: 0.38),
+                            blurRadius: 32,
+                            offset: const Offset(0, 8),
+                          ),
+                        ],
                       ),
                     ),
                   ),

@@ -2297,7 +2297,13 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
   /// 从正文 markdown 链接与纯文本附件名中找出可下载文件。
   /// 兼容 Open WebUI 的绝对 URL、/api/v1/files/{id}、/files/{id}、
   /// 裸文件 id 与带查询参数的链接；仅有同名附件名时也补卡片。
-  List<({String name, String url, String id, int? sizeBytes})>
+  List<(
+    String name,
+    String url,
+    String id,
+    int? sizeBytes,
+    Map<String, String>? headers,
+  )>
   _markdownDownloadLinks(
     String content, {
     List<dynamic> files = const <dynamic>[],
@@ -2308,7 +2314,13 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
       caseSensitive: false,
     );
     final seen = <String>{};
-    final result = <({String name, String url, String id, int? sizeBytes})>[];
+    final result = <(
+      String name,
+      String url,
+      String id,
+      int? sizeBytes,
+      Map<String, String>? headers,
+    )>[];
 
     void addLink(
       String rawName,
@@ -2330,11 +2342,25 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
         final urlExt = extensions.firstMatch(rawUrl);
         if (urlExt != null) name = '$name${urlExt.group(0)!}';
       }
+      // 致学超脑AI：markdown 链接卡片也要带鉴权 headers。按产物 id / URL 回查
+      // 服务端文件，取该文件自带的 headers；否则绝对 http 下载会 401 且静默失败。
+      Map<String, String>? matchedHeaders;
+      for (final file in files) {
+        if (file is! Map) continue;
+        final fileId = chatFileShownId(file);
+        final fileUrl = getFileUrl(file);
+        if ((fileId != null && fileId == linkId) ||
+            (fileUrl != null && _artifactKey(fileId, fileUrl) == linkId)) {
+          matchedHeaders = _headersForFile(file);
+          break;
+        }
+      }
       result.add((
         name: name.isEmpty ? '下载文件' : name,
         url: url,
         id: linkId,
         sizeBytes: sizeBytes,
+        headers: matchedHeaders,
       ));
     }
 
@@ -2509,7 +2535,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
       }
     }
 
-    // 任务B：非图片产物（含 markdown 下载链接）统一为 WorkBuddy 深色卡片，
+    // 任务B：非图片产物（含 markdown 下载链接）统一为致学深色卡片，
     // 只显示最新 3 个，更多时用「全部产物 (N) >」打开聚合列表。
     final nonImageFiles = filesArray
         .where((file) => !isImageFile(file) && !isVideoFile(file))
@@ -2533,6 +2559,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
           url: link.url,
           attachmentId: link.id,
           sizeBytes: link.sizeBytes,
+          headers: link.headers,
         ),
     ];
     if (artifactTiles.isNotEmpty) {
@@ -2628,7 +2655,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
   }
 
   /// Renders the message's inline images (gallery) and videos only.
-  /// Non-image document files are rendered as WorkBuddy cards by
+  /// Non-image document files are rendered as 致学 cards by
   /// [_buildNonImageFiles] from [_buildDownloadsSection], so they are not
   /// duplicated here.
   Widget _buildFilesFromArray(List<dynamic> filesArray) {
@@ -2778,7 +2805,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     return result.isEmpty ? null : result;
   }
 
-  /// 任务B：非图片文件改为 WorkBuddy 深色产物卡片。返回卡片列表，方便上层把
+  /// 任务B：非图片文件改为致学深色产物卡片。返回卡片列表，方便上层把
   /// 它和 markdown 下载链接合并后统一做「最新 3 个 + 全部产物」。
   List<Widget> _buildNonImageFiles(List<dynamic> nonImageFiles) {
     return nonImageFiles.map<Widget>((file) {

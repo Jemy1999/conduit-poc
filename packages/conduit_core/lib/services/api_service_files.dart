@@ -112,6 +112,14 @@ mixin _FilesApi on _ApiServiceBase {
     if (bytes == null || bytes.isEmpty) {
       throw const FormatException('File content response is empty.');
     }
+    // 致学超脑AI：鉴权失败时服务端可能以 200 返回 JSON 错误体，不能当成
+    // 二进制落盘（否则 QuickLook 判不出 UTI，用户以为附件点不开）。
+    final head = String.fromCharCodes(bytes.take(256));
+    final trimmed = head.trimLeft();
+    if (trimmed.startsWith('{') &&
+        (trimmed.contains('"detail"') || trimmed.contains('"error"'))) {
+      throw const FormatException('File content is an error response.');
+    }
     return bytes;
   }
 
