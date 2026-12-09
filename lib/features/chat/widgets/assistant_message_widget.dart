@@ -2297,13 +2297,15 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
   /// 从正文 markdown 链接与纯文本附件名中找出可下载文件。
   /// 兼容 Open WebUI 的绝对 URL、/api/v1/files/{id}、/files/{id}、
   /// 裸文件 id 与带查询参数的链接；仅有同名附件名时也补卡片。
-  List<(
+  // 注意：必须用 ({...}) 命名 record，写成 (String name, ...) 只是带标签的
+  // 位置字段，字段名不会成为可访问的 getter，与 (name: ...) 构造/访问不匹配。
+  List<({
     String name,
     String url,
     String id,
     int? sizeBytes,
     Map<String, String>? headers,
-  )>
+  })>
   _markdownDownloadLinks(
     String content, {
     List<dynamic> files = const <dynamic>[],
@@ -2314,13 +2316,13 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
       caseSensitive: false,
     );
     final seen = <String>{};
-    final result = <(
+    final result = <({
       String name,
       String url,
       String id,
       int? sizeBytes,
       Map<String, String>? headers,
-    )>[];
+    })>[];
 
     void addLink(
       String rawName,
