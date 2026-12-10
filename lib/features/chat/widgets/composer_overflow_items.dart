@@ -27,6 +27,8 @@ class ComposerOverflowActionIds {
 
   static const file = 'file';
   static const serverFile = 'serverFile';
+  /// 致学超脑AI：知识库（RAG）文件的明确入口，打开现有浏览选择器。
+  static const knowledgeBase = 'knowledgeBase';
   static const photo = 'photo';
   static const camera = 'camera';
   static const web = 'web';
@@ -120,6 +122,7 @@ class ComposerOverflowAttachmentAvailability {
   const ComposerOverflowAttachmentAvailability({
     this.file = false,
     this.serverFile = false,
+    this.knowledgeBase = false,
     this.photo = false,
     this.camera = false,
     this.web = false,
@@ -128,6 +131,9 @@ class ComposerOverflowAttachmentAvailability {
 
   final bool file;
   final bool serverFile;
+
+  /// 致学超脑AI：是否提供知识库入口。默认关闭，避免影响既有后端/测试。
+  final bool knowledgeBase;
   final bool photo;
   final bool camera;
   final bool web;
@@ -257,6 +263,18 @@ List<ComposerOverflowItem> buildComposerOverflowAttachmentItems({
       sfSymbol: 'externaldrive.fill',
       enabled: attachmentAvailability.serverFile,
     ),
+    // 致学超脑AI：知识库入口，与“服务器文件”并列，直接打开知识库选择器。
+    // 只在调用方确实提供回调时加入，保持其他后端与既有行为不变。
+    if (attachmentAvailability.knowledgeBase)
+      ComposerOverflowItem(
+        id: ComposerOverflowActionIds.knowledgeBase,
+        kind: ComposerOverflowItemKind.attachment,
+        section: ComposerOverflowSection.attachments,
+        label: l10n.browseKnowledgeBase,
+        cupertinoIcon: CupertinoIcons.book_fill,
+        materialIcon: Icons.menu_book,
+        sfSymbol: 'book.fill',
+      ),
     ComposerOverflowItem(
       id: ComposerOverflowActionIds.photo,
       kind: ComposerOverflowItemKind.attachment,

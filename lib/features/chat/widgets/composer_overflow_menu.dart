@@ -197,6 +197,7 @@ class ComposerAttachmentKeyboard extends ConsumerStatefulWidget {
     this.onDismiss,
     this.onFileAttachment,
     this.onServerFileAttachment,
+    this.onKnowledgeBaseAttachment,
     this.onImageAttachment,
     this.onCameraCapture,
     this.onWebAttachment,
@@ -215,6 +216,9 @@ class ComposerAttachmentKeyboard extends ConsumerStatefulWidget {
   final VoidCallback? onDismiss;
   final VoidCallback? onFileAttachment;
   final VoidCallback? onServerFileAttachment;
+
+  /// 致学超脑AI：打开知识库（RAG）文件选择器。空则面板不显示该入口。
+  final VoidCallback? onKnowledgeBaseAttachment;
   final VoidCallback? onImageAttachment;
   final VoidCallback? onCameraCapture;
   final VoidCallback? onWebAttachment;
@@ -286,6 +290,8 @@ class _ComposerAttachmentKeyboardState
             file: widget.onFileAttachment != null,
             serverFile:
                 !restrictedMode && widget.onServerFileAttachment != null,
+            knowledgeBase:
+                !restrictedMode && widget.onKnowledgeBaseAttachment != null,
             photo: widget.onImageAttachment != null,
             camera: widget.onCameraCapture != null,
             web: !restrictedMode && widget.onWebAttachment != null,
@@ -892,6 +898,8 @@ class _ComposerAttachmentKeyboardState
         return widget.onFileAttachment;
       case ComposerOverflowActionIds.serverFile:
         return widget.onServerFileAttachment;
+      case ComposerOverflowActionIds.knowledgeBase:
+        return widget.onKnowledgeBaseAttachment;
       case ComposerOverflowActionIds.photo:
         return widget.onImageAttachment;
       case ComposerOverflowActionIds.camera:

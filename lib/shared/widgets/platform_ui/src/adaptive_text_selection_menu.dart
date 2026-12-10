@@ -133,9 +133,12 @@ class _AdaptiveTextSelectionMenuState extends State<AdaptiveTextSelectionMenu> {
         'viewWidth': size.width,
         'viewHeight': size.height,
         'dark': Theme.of(context).brightness == Brightness.dark,
+        // 致学超脑AI：优先用调用方给的 label（消息气泡注入的“编辑/删除”），
+        // 没有才落回系统默认文案（复制/全选等）。
         'labels': [
           for (final item in items)
-            AdaptiveTextSelectionToolbar.getButtonLabel(context, item),
+            item.label ??
+                AdaptiveTextSelectionToolbar.getButtonLabel(context, item),
         ],
       });
       if (!mounted || _session != session) return;

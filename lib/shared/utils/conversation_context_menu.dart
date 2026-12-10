@@ -67,6 +67,13 @@ class ConduitContextMenu extends StatefulWidget {
   final bool stabilizePreviewSize;
   final bool useNativeMenu;
 
+  /// 致学超脑AI：为 false 时，iOS 上直接展示 child，不套任何预览层。
+  /// 用于文字气泡这类要求长按时尺寸/位置完全不变的表面：既不走
+  /// NativeContextMenu 的像素快照 + focus 浮层，也不走
+  /// CupertinoContextMenu / AdaptiveContextMenu 的 lift 放大动画。
+  /// 编辑/复制/删除动作由 SelectableText 的选择菜单承载，不会丢失。
+  final bool floatingPreview;
+
   const ConduitContextMenu({
     super.key,
     required this.actions,
@@ -75,6 +82,7 @@ class ConduitContextMenu extends StatefulWidget {
     this.previewBuilder,
     this.stabilizePreviewSize = true,
     this.useNativeMenu = true,
+    this.floatingPreview = true,
   });
 
   @override
@@ -106,6 +114,25 @@ class _ConduitContextMenuState extends State<ConduitContextMenu> {
     ];
 
     if (PlatformInfo.isIOS) {
+      // 致学超脑AI：文字气泡不浮动——跳过 NativeContextMenu 的像素预览
+      // 与 CupertinoContextMenu 的 lift：只给 child 与右键入口，
+      // 长按由 SelectableText 自己的选择菜单处理，框的尺寸/位置不变。
+      if (!widget.floatingPreview) {
+        return GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onSecondaryTapDown: (details) => showAdaptiveContextMenu(
+            context: context,
+            actions: adaptiveActions,
+            globalAnchor: Rect.fromLTWH(
+              details.globalPosition.dx,
+              details.globalPosition.dy,
+              0,
+              0,
+            ),
+          ),
+          child: widget.child,
+        );
+      }
       return GestureDetector(
         behavior: HitTestBehavior.translucent,
         onSecondaryTapDown: (details) => showAdaptiveContextMenu(

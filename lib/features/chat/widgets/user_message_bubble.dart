@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 
@@ -875,6 +876,9 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
                       key: ValueKey(widget.message.id),
                       actions: actions,
                       useNativeMenu: true,
+                      // 致学超脑AI：文字气泡长按时尺寸/位置完全不变，
+                      // 不套像素预览也不做 lift 放大。
+                      floatingPreview: false,
                       child: Container(
                         key: const Key('user-message-bubble-surface'),
                         padding: const EdgeInsets.symmetric(
@@ -925,12 +929,11 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
                                   ),
                                 ),
                               )
-                            : Text(
+                            : SelectableText(
                                 widget.message.content,
                                 style: AppTypography.chatMessageStyle.copyWith(
                                   color: theme.chatBubbleUserText,
                                 ),
-                                softWrap: true,
                                 textAlign: TextAlign.left,
                                 textWidthBasis: TextWidthBasis.longestLine,
                                 textHeightBehavior: const TextHeightBehavior(
@@ -939,6 +942,43 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
                                   leadingDistribution:
                                       TextLeadingDistribution.even,
                                 ),
+                                // 致学超脑AI：把编辑/复制/删除并入 iOS 文字
+                                // 选择菜单——既能截选/全选复制，又保留原动作；
+                                // 菜单不放大、不像素预览，气泡框保持不动。
+                                contextMenuBuilder: (context, state) {
+                                  final anchors = state.contextMenuAnchors;
+                                  final selectionRect = anchors.secondaryAnchor ==
+                                          null
+                                      ? Rect.fromCenter(
+                                          center: anchors.primaryAnchor,
+                                          width: 1,
+                                          height: 1,
+                                        )
+                                      : TextSelectionToolbarAnchors.getSelectionRect(
+                                          state.context.findRenderObject()!
+                                              as RenderBox,
+                                          state.startGlyphHeight,
+                                          state.endGlyphHeight,
+                                          state.selectionEndpoints,
+                                        );
+                                  return AdaptiveTextSelectionMenu(
+                                    selectionRect: selectionRect,
+                                    anchors: anchors,
+                                    buttonItems: [
+                                      ...state.contextMenuButtonItems,
+                                      for (final action in actions)
+                                        ContextMenuButtonItem(
+                                          label: action.label,
+                                          onPressed: () {
+                                            ConduitHaptics.selectionClick();
+                                            action.onBeforeClose?.call();
+                                            unawaited(action.onSelected());
+                                          },
+                                        ),
+                                    ],
+                                    onDismiss: () => state.hideToolbar(false),
+                                  );
+                                },
                               ),
                       ),
                     ),

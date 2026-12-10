@@ -1174,6 +1174,12 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     // Queue takes.
     if (_queuesInsteadOfSending) {
       _queueDraft();
+      if (!mounted) return;
+      // 致学超脑AI：入队被拒（enqueue 返回 null）时输入区仍有文字，
+      // 旧实现直接 return，文字就静静停在框里、前端毫无思考态。
+      // 与语音链路一致，交给“等待上一轮 + 直发”兜底，绝不吞字。
+      if (_controller.text.trim().isEmpty) return;
+      unawaited(_sendKeyboardAfterCurrentTurn());
       return;
     }
     final text = _controller.text.trim();
@@ -1197,7 +1203,12 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       unawaited(_sendDesktopBusyMessage(steer: false));
       return;
     }
-    if (streaming) return;
+    if (streaming) {
+      // 致学超脑AI：上一轮仍在生成时不再静默丢弃这条文字，
+      // 等待上一轮结束后直发，前端先给出可见反馈。
+      unawaited(_sendKeyboardAfterCurrentTurn());
+      return;
+    }
     // A project draft that starts with two saved models sends to both, through
     // the same committed-turn path as the Compare command. A host that cannot
     // admit a comparison sends the message the ordinary way.
@@ -1329,6 +1340,38 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     unawaited(_hideAttachmentPanels());
   }
 
+  /// 致学超脑AI：键盘发送在“上一轮仍在生成 / 排队未落地”时的不丢字兜底，
+  /// 与语音链路 [_sendPttTranscript] 同构：先给可见反馈，等待上一轮结束，
+  /// 文字仍在就走 [_commitPttSend]（与手动点发送完全相同的落地入口），
+  /// 让前端立即显示用户消息和思考态，绝不把文字留在输入框里。
+  Future<void> _sendKeyboardAfterCurrentTurn() async {
+    if (!mounted || !widget.enabled) return;
+    if (_controller.text.trim().isEmpty) return;
+    if (mounted) {
+      AdaptiveSnackBar.show(
+        context,
+        message: AppLocalizations.of(context)!.chatQueuedSnackBar,
+        type: AdaptiveSnackBarType.info,
+      );
+    }
+    final deadline = DateTime.now().add(const Duration(seconds: 8));
+    while (mounted &&
+        ref.read(isChatStreamingProvider) &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    if (!mounted || !widget.enabled) return;
+    // 等待期间可能已被队列接管并清空，不再重复发送。
+    if (_controller.text.trim().isEmpty) return;
+    final files = ref.read(attachedFilesProvider);
+    if (!files.every(
+      (file) => file.status == FileUploadStatus.completed,
+    )) {
+      return;
+    }
+    _commitPttSend();
+  }
+
   Future<void> _sendDesktopBusyMessage({required bool steer}) async {
     if (!widget.enabled || _isRecording || _desktopQueueActionBusy) return;
     final text = _controller.toWireFormat().trim();
@@ -1385,6 +1428,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         return;
       case ComposerOverflowActionIds.serverFile:
         if (availability.serverFile) widget.onServerFileAttachment?.call();
+        return;
+      case ComposerOverflowActionIds.knowledgeBase:
+        // 致学超脑AI：直接打开已有的知识库选择器（销售资料等 RAG 文件）。
+        if (availability.knowledgeBase) unawaited(_openKnowledgePicker());
         return;
       case ComposerOverflowActionIds.photo:
         if (availability.photo) widget.onImageAttachment?.call();
@@ -3553,6 +3600,9 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     return ComposerOverflowAttachmentAvailability(
       file: kinds.file && widget.onFileAttachment != null,
       serverFile: kinds.serverFile && widget.onServerFileAttachment != null,
+      // 致学超脑AI：知识库是 Open WebUI 的 RAG 能力，只有这一分支提供
+      // 明确入口；LibreChat / Hermes / Direct 分支沿用默认 false。
+      knowledgeBase: true,
       photo: kinds.image && widget.onImageAttachment != null,
       camera: kinds.image && widget.onCameraCapture != null,
       web: kinds.web && widget.onWebAttachment != null,
@@ -5163,6 +5213,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
           : null,
       onServerFileAttachment: attachmentAvailability.serverFile
           ? widget.onServerFileAttachment
+          : null,
+      // 致学超脑AI：知识库入口直接打开现有的知识库选择器。
+      onKnowledgeBaseAttachment: attachmentAvailability.knowledgeBase
+          ? () => unawaited(_openKnowledgePicker())
           : null,
       onImageAttachment: attachmentAvailability.photo
           ? widget.onImageAttachment

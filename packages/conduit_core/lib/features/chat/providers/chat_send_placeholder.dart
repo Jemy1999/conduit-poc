@@ -363,15 +363,26 @@ Future<void> durableSend(
       : null;
   final storageFolderId = pendingFolderIdOverride ?? draftFolderId;
 
-  // Before anything is written: a backend that cannot take the turn refuses
-  // it here rather than as an error answer in the chat
-  // ([prepareChatTurnBackend]). An edit has asked already, before its cut.
+  // 致学超脑AI：后端准备可能要刷新鉴权、加载 Hermes 配置，耗时不定；
+  // 不能挡在乐观占位前面，否则用户点发送后前端迟迟不显示“正在思考”。
+  // 这里只同步触发它（同步拒绝的抛出点与原来完全一致），真正的 await
+  // 推迟到用户消息 + 思考占位已进 timeline 之后。每条返回路径都会在
+  // 离开前经 finishBackendPreparation 等待它，发送顺序与原来一致。
+  Future<void>? pendingBackendPreparation;
   if (!backendPrepared) {
-    final prepared = prepareChatTurnBackend(ref);
-    if (prepared != null) await prepared;
+    pendingBackendPreparation = prepareChatTurnBackend(ref);
+  }
+
+  /// 等待本轮的后端准备，且只等待一次：inline 分支在返回前调用，
+  /// durable 分支在乐观占位落地后调用。
+  Future<void> finishBackendPreparation() async {
+    final pending = pendingBackendPreparation;
+    pendingBackendPreparation = null;
+    if (pending != null) await pending;
   }
 
   if (isTemporaryChat(activeAtSendStart?.id)) {
+    await finishBackendPreparation();
     await inlineSend();
     return;
   }
@@ -391,6 +402,8 @@ Future<void> durableSend(
     conversation: activeAtSendStart,
     hasTrustedDirectBinding: hasDeviceDirectBinding,
   )) {
+    // 拒绝也要收束已触发的后端准备，避免留下悬空 future。
+    await finishBackendPreparation();
     throw StateError(
       'On-device direct chats can only continue with a direct connection model.',
     );
@@ -399,6 +412,7 @@ Future<void> durableSend(
   // Hermes agent chats never touch the OpenWebUI outbox/sync engine — route
   // them through the inline path, which dispatches to the Hermes runs transport.
   if (selectedModel != null && isHermesModel(selectedModel)) {
+    await finishBackendPreparation();
     await inlineSend();
     return;
   }
@@ -407,21 +421,25 @@ Future<void> durableSend(
   // dropped connection; they never touch Open WebUI's outbox either.
   if ((selectedModel != null && isLibreChatModel(selectedModel)) ||
       isLibreChatConversation(activeAtSendStart)) {
+    await finishBackendPreparation();
     await inlineSend();
     return;
   }
 
   if (hasTrustedDirectBinding) {
+    await finishBackendPreparation();
     await inlineSend();
     return;
   }
   if (selectedModel != null && hasReservedDirectIdentity(selectedModel)) {
+    await finishBackendPreparation();
     throw StateError('The selected direct connection is no longer available.');
   }
 
   // No durable backend (reviewer mode, no active server) OR a temporary chat
   // (never persisted): fall back to the legacy inline send path unchanged.
   if (db == null || reviewerMode || selectedModel == null || temporary) {
+    await finishBackendPreparation();
     await inlineSend();
     return;
   }
@@ -509,6 +527,19 @@ Future<void> durableSend(
       : null;
   admissionApi?.beginSend(assistantMessageId);
   onAssistantPlaceholderCreated?.call(sendHandle);
+
+  // 致学超脑AI：此刻占位已进 timeline，“正在思考”立即显示，才等待上面
+  // 触发的后端准备。prepareChatTurnBackend 抛出的
+  // ChatBackendNotReadyException 会被调用方的特化 catch 直接返回，不会
+  // 走通用的 recoverFailedChatSend，因此这里就地回滚占位并撤销 beginSend
+  // 登记的 Stop，避免失败发送把占位永远挂在 isStreaming: true。
+  try {
+    await finishBackendPreparation();
+  } catch (e) {
+    recoverFailedChatSend(ref, e, sendHandle);
+    admissionApi?.endSend(assistantMessageId);
+    rethrow;
+  }
 
   final chatLocks = ref.read(chatLocksProvider);
   final attachmentList = attachments ?? const <String>[];
