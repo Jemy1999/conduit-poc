@@ -91,6 +91,12 @@ import '../../navigation/providers/chat_back_provider.dart';
 import '../../navigation/utils/chat_list_back.dart';
 import '../../../shared/services/navigation_service.dart';
 
+// 致学超脑AI：主页资料库入口需要显式激活侧边栏「资料库」标签。
+import 'package:conduit_core/features/navigation/models/sidebar_navigation_model.dart'
+    show SidebarTabId;
+import 'package:conduit_core/features/navigation/providers/sidebar_active_tab_provider.dart';
+// 致学超脑AI：复用资料库 tab 的选中行为，保证点图标时面板落在文件视图。
+import '../../terminal/controllers/terminal_sidebar_tab_behavior.dart';
 import 'package:conduit_core/utils/debug_logger.dart';
 import 'package:conduit_core/features/direct_connections/services/model_logo_catalog.dart'
     show installedModelLogoCatalog;
@@ -5211,9 +5217,19 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       tintColor: tintColor,
       onPressed: () {
         _dismissComposerFocus();
-        if (NavigationService.currentRoute != Routes.terminal) {
-          NavigationService.router.go(Routes.terminal);
+        // 致学超脑AI：无论当前路由为何，都先显式激活侧边栏「资料库」标签，
+        // 再跳转路由，保证资料库页展示且标签高亮（仅 go 不会刷新标签状态）。
+        try {
+          // 致学超脑AI：走资料库 tab 的选中行为，强制面板回文件视图；
+          // 仅设标签不触发 onSelected，可能停留在无切换入口的终端控制台。
+          terminalSidebarTabBehavior.onSelected(ref);
+          ref
+              .read(sidebarActiveTabProvider.notifier)
+              .set(SidebarTabId.terminal);
+        } catch (_) {
+          // 标签状态暂不可用时仍保证下面的路由跳转。
         }
+        NavigationService.router.go(Routes.terminal);
       },
     );
   }

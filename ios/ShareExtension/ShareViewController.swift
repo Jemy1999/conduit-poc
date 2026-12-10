@@ -1196,22 +1196,32 @@ final class ShareViewController: UIViewController {
     guard let url = URL(string: "\(shareSchemePrefix)-\(hostAppBundleIdentifier):share") else {
       return
     }
-    // Open the host app from the share extension. `UIApplication` is not
-    // available inside an extension process, so use the documented
-    // extensionContext.open first and fall back to walking the responder
-    // chain for an `openURL:` implementation.
-    if let context = extensionContext, context.responds(to: sel_registerName("open:completionHandler:")) {
-      context.open(url, completionHandler: nil)
+    // 问题7：微信/WPS 的文档分享宿主里 extensionContext.open 可能静默失败。
+    // 传回调感知结果，失败后再走 responder 链的 openURL: 兜底；两条路都失败时
+    // 载荷仍留在 App Group envelope 或剪贴板，主 App 下次启动会摄取。
+    if let context = extensionContext,
+       context.responds(to: sel_registerName("open:completionHandler:")) {
+      context.open(url) { [weak self] success in
+        guard !success else { return }
+        DispatchQueue.main.async { [weak self] in
+          self?.tryOpenURLViaResponder(url)
+        }
+      }
       return
     }
+    tryOpenURLViaResponder(url)
+  }
+
+  /// 问题7：responder 链兜底回跳主 App（扩展进程里没有 UIApplication.shared）。
+  private func tryOpenURLViaResponder(_ url: URL) {
     let selectorOpenURL = sel_registerName("openURL:")
-    var responder = self as UIResponder?
-    while responder != nil {
-      if responder?.responds(to: selectorOpenURL) == true {
-        _ = responder?.perform(selectorOpenURL, with: url)
+    var responder: UIResponder? = self
+    while let current = responder {
+      if current.responds(to: selectorOpenURL) {
+        _ = current.perform(selectorOpenURL, with: url)
         return
       }
-      responder = responder?.next
+      responder = current.next
     }
   }
 

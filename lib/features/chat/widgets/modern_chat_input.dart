@@ -1023,6 +1023,42 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     }
   }
 
+  /// 致学超脑AI：显式用户意图（轻点输入框 / 点切换键盘图标）强制聚焦输入框
+  /// 并唤起系统键盘。绕过 composerAutofocusEnabledProvider 与 _pendingFocus
+  /// 门控，修复触摸输入条或滚动对话后键盘再也调不出的回归。
+  void _forceFocusComposer() {
+    if (!mounted || !widget.enabled) return;
+    // 清掉上一轮可能残留的待处理标记，避免它把后续聚焦挡掉。
+    _pendingFocus = false;
+    try {
+      ref.read(composerAutofocusEnabledProvider.notifier).set(true);
+    } catch (_) {
+      // 全局抑制开关不可用时仍继续强制聚焦。
+    }
+
+    void applyFocus() {
+      if (!mounted || !widget.enabled) return;
+      if (!_focusNode.hasFocus) {
+        _focusNode.requestFocus();
+      }
+      try {
+        unawaited(
+          SystemChannels.textInput.invokeMethod<void>('TextInput.show'),
+        );
+      } catch (_) {
+        // 唤起键盘失败不影响焦点本身。
+      }
+    }
+
+    // 与 _ensureFocusedIfEnabled 相同的帧安全处理，但不受门控拦截。
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => applyFocus());
+    } else {
+      applyFocus();
+    }
+  }
+
   @override
   void deactivate() {
     _isDeactivated = true;
@@ -6789,9 +6825,11 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       onTap: () {
         if (!mounted) return;
         if (inVoiceMode) {
-          // 语音模式点键盘点阵：切回打字模式并聚焦键盘。
+          // 语音模式点键盘点阵：切回打字模式并立即调出键盘。
+          // 致学超脑AI：显式用户意图走强制聚焦路径，绕过可能被触摸输入条或
+          // 滚动对话污染的 autofocus 开关与 _pendingFocus 门控。
           setState(() => _voiceBarMode = false);
-          _ensureFocusedIfEnabled();
+          _forceFocusComposer();
           return;
         }
         // 打字模式点声波：切回「按住说话」。
@@ -6925,12 +6963,9 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       // 这里主动恢复聚焦弹出键盘；拖动已取消的 downPos 为空则不动。
       if (wasPttCandidate && mounted) {
         unawaited(_hideAttachmentPanels(restoreFallbackKeyboard: true));
-        try {
-          ref.read(composerAutofocusEnabledProvider.notifier).set(true);
-        } catch (_) {
-          // 全局抑制开关不可用时保持原状。
-        }
-        _ensureFocusedIfEnabled();
+        // 致学超脑AI：轻点输入条属于显式用户意图，必须真正弹键盘并落光标；
+        // 走强制聚焦路径，避免被滚动/长按污染的 autofocus 开关与 _pendingFocus 门控拦截。
+        _forceFocusComposer();
       }
       return;
     }

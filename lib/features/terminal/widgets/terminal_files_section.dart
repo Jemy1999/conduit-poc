@@ -48,6 +48,10 @@ class TerminalFilesSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 致学超脑AI：资料库只展示常用文件/目录，隐藏所有 . 开头的隐藏项
+    // （含 . 与 ..）。过滤仅限展示层，不影响下载/预览等其他逻辑。
+    final visibleEntries =
+        entries.where((e) => !e.name.startsWith('.')).toList();
     final l10n = AppLocalizations.of(context)!;
     final theme = context.conduitTheme;
     final filesLabelStyle = AppTypography.labelStyle.copyWith(
@@ -89,7 +93,7 @@ class TerminalFilesSection extends StatelessWidget {
                   : l10n.terminalSelectServer,
             ),
           )
-        else if (entries.isEmpty)
+        else if (visibleEntries.isEmpty)
           SliverToBoxAdapter(child: TerminalInfoCard(l10n.terminalNoFiles))
         else
           DecoratedSliver(
@@ -103,10 +107,10 @@ class TerminalFilesSection extends StatelessWidget {
                 (context, index) => _buildEntryTile(
                   context,
                   l10n,
-                  entries[index],
-                  showDivider: index != entries.length - 1,
+                  visibleEntries[index],
+                  showDivider: index != visibleEntries.length - 1,
                 ),
-                childCount: entries.length,
+                childCount: visibleEntries.length,
               ),
             ),
           ),
@@ -207,7 +211,10 @@ class TerminalFilesSection extends StatelessWidget {
           await coordinator.createFolder(operationContext, folderName);
         }
       case 'home':
-        await coordinator.navigateTo('/');
+        // 致学超脑AI：主目录落到当前用户 ID 的 home（/home/{用户ID}），
+        // 不再跳到无权限的根目录；解析失败才降级到根。
+        final homePath = _userHomePathFromCurrent(currentPath);
+        await coordinator.navigateTo(homePath ?? '/');
       case 'refresh':
         await coordinator.reloadBrowser();
       case null:
@@ -392,6 +399,17 @@ class TerminalFilesSection extends StatelessWidget {
       ),
     ];
   }
+}
+
+/// 致学超脑AI：从当前路径稳健解析用户 home 目录 `/home/{用户ID}`。
+/// 只接受以 `/home/<用户ID>` 开头的绝对路径；解析不出时返回 null，
+/// 由调用方降级到根目录，避免落到无权限的 `/home` 或 `/`。
+String? _userHomePathFromCurrent(String currentPath) {
+  final match = RegExp(r'^/home/([^/]+)').firstMatch(currentPath);
+  if (match == null) return null;
+  final userId = match.group(1);
+  if (userId == null || userId.isEmpty) return null;
+  return '/home/$userId';
 }
 
 /// 致学超脑AI：把资料库文件字节写到系统临时目录并交给 iOS QuickLook。

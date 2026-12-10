@@ -1,21 +1,15 @@
-import 'dart:async';
-
-import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../navigation/controllers/sidebar_tab_behavior.dart';
 import '../models/terminal_models.dart';
 import '../providers/terminal_providers.dart';
-import '../widgets/terminal_sidebar_controls_sheet.dart';
 
 void _selectTerminalTab(WidgetRef ref) {
-  final servers = ref.read(terminalAvailableServersProvider).asData?.value;
-  if (servers != null && servers.length == 1) {
-    ref
-        .read(terminalSidebarPanelProvider.notifier)
-        .setPanel(TerminalSidebarPanel.files);
-  }
+  // 致学超脑AI：资料库 tab 只留文件视图。下拉切换入口移除后必须无条件
+  // 回到 files，避免多服务器或上次停留 console 时进到终端控制台无法切回。
+  ref
+      .read(terminalSidebarPanelProvider.notifier)
+      .setPanel(TerminalSidebarPanel.files);
 }
 
 void _deselectTerminalTab(WidgetRef ref) {
@@ -24,23 +18,9 @@ void _deselectTerminalTab(WidgetRef ref) {
       .setPanel(TerminalSidebarPanel.console);
 }
 
-List<AdaptiveAppBarAction> _terminalActions(
-  BuildContext context,
-  Color tintColor,
-) => [
-  AdaptiveAppBarAction(
-    iosSymbol: 'chevron.down.circle',
-    icon: Icons.arrow_drop_down_circle_outlined,
-    semanticLabel: MaterialLocalizations.of(context).moreButtonTooltip,
-    tintColor: tintColor,
-    onPressed: () {
-      unawaited(showTerminalSidebarControlsSheet(context));
-    },
-  ),
-];
-
+/// 致学超脑AI：资料库 tab 不再提供「终端 / 文件」下拉切换入口，
+/// 避免普通用户误入终端控制台；仅保留选中/取消选中时的面板行为。
 const terminalSidebarTabBehavior = SidebarTabBehavior(
   onSelected: _selectTerminalTab,
   onDeselected: _deselectTerminalTab,
-  contextualActions: _terminalActions,
 );
