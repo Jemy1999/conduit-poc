@@ -947,6 +947,8 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
                                 // 菜单不放大、不像素预览，气泡框保持不动。
                                 contextMenuBuilder: (context, state) {
                                   final anchors = state.contextMenuAnchors;
+                                  final renderEditable = state.renderEditable;
+                                  final heights = state.getGlyphHeights();
                                   final selectionRect = anchors.secondaryAnchor ==
                                           null
                                       ? Rect.fromCenter(
@@ -955,11 +957,12 @@ class _UserMessageBubbleState extends ConsumerState<UserMessageBubble> {
                                           height: 1,
                                         )
                                       : TextSelectionToolbarAnchors.getSelectionRect(
-                                          state.context.findRenderObject()!
-                                              as RenderBox,
-                                          state.startGlyphHeight,
-                                          state.endGlyphHeight,
-                                          state.selectionEndpoints,
+                                          renderEditable,
+                                          heights.startGlyphHeight,
+                                          heights.endGlyphHeight,
+                                          renderEditable.getEndpointsForSelection(
+                                            state.textEditingValue.selection,
+                                          ),
                                         );
                                   return AdaptiveTextSelectionMenu(
                                     selectionRect: selectionRect,
