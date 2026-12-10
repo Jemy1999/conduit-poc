@@ -158,11 +158,9 @@ class _StreamingTurnFooterState extends ConsumerState<StreamingTurnFooter> {
                               animate: !_disableAnimations,
                             ),
                           ),
-                          // Until the reply shows anything, the orbit alone is
-                          // too quiet for a wait of several seconds. The label
-                          // leaves as soon as text, a status, or a streamed
-                          // reasoning block (with its own "Thinking…") appears;
-                          // the orbit stays put, so nothing shifts.
+                          // 致学超脑AI：转圈与「正在思考」在 running 全程常驻，
+                          // 中间正文、工具状态或文件出现都不收起，避免用户误以为
+                          // 后端已停止响应。
                           Flexible(
                             child: AnimatedSwitcher(
                               duration: _disableAnimations
@@ -215,20 +213,13 @@ bool shouldShowStreamingTurnFooter({required ChatMessage message}) {
   return chatTurnPhaseShowsRunningFooter(chatTurnPhaseForMessage(message));
 }
 
-/// Whether the running footer spells out "Thinking…": only while the reply
-/// has nothing else on screen. Text, a visible status row, files, or code
-/// runs each say more than the label would, and a streamed reasoning block
-/// arrives as content with its own "Thinking…" header.
+/// 致学超脑AI：用户要求「正在思考」在 running 全程常驻，不因中间正文、工具
+/// 状态或文件出现而中断。调用方已用 [shouldShowStreamingTurnFooter] 限定为
+/// running，这里直接常驻；转圈与读秒也同步保持活动。
 @visibleForTesting
 bool shouldShowThinkingLabel({
   required ChatMessage message,
   required bool hasStreamedContent,
 }) {
-  if (hasStreamedContent || message.content.trim().isNotEmpty) return false;
-  if (message.statusHistory.any((update) => update.hidden != true)) {
-    return false;
-  }
-  if (message.files?.isNotEmpty ?? false) return false;
-  if (message.codeExecutions.isNotEmpty) return false;
   return true;
 }

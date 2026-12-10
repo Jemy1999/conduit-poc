@@ -4826,7 +4826,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     } else {
       // Compact mode keeps every action inside one full-width shell. Matching
       // control sizes and insets make the resting row mirror the focused shell.
-      useVoiceBar = _voiceBarMode &&
+      // 致学超脑AI：键盘弹出时中间槽只保留纯输入框，绝不显示「按住说话」。
+      final keyboardCollapsed = MediaQuery.viewInsetsOf(context).bottom == 0;
+      useVoiceBar = keyboardCollapsed &&
+          _voiceBarMode &&
           !_hasText &&
           voiceAvailable &&
           !_isRecording &&
@@ -4872,9 +4875,9 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
               // 同一个 Row 的中间槽位：语音态是「按住说话」整块轻按区，
               // 打字态是 TextField。左右两侧的加号/麦克风/主按钮完全不动。
               // 致学超脑AI：打字态用 translucent Listener 覆盖整条中间槽
-              // （含文字区与上下留白），300ms 长按唤起语音；事件同时穿透给
-              // TextField，轻点打字与光标行为保持不变。语音态不包这层，
-              // 避免与 _buildVoiceBar 自己的 Listener 重复触发。
+              // （含文字区与上下留白），300ms 长按唤起语音。键盘收起时 inner
+              // AbsorbPointer 暂时屏蔽 TextField 的聚焦；轻点在 up 里主动恢复。
+              // 语音态不包这层，避免与 _buildVoiceBar 自己的 Listener 重复触发。
               child: useVoiceBar
                   ? _buildVoiceBar()
                   : SizedBox.expand(
@@ -4890,26 +4893,33 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
                       onPointerMove: _handleComposerPttMove,
                       onPointerUp: _handleComposerPttUp,
                       onPointerCancel: _handleComposerPttCancel,
-                      child: Center(
-                        child: SizedBox(
-                          width: double.infinity,
-                          child: _buildComposerTextField(
-                            brightness: brightness,
-                            sendOnEnter: sendOnEnter,
-                            voiceAvailable: voiceAvailable,
-                            isGenerating: isGenerating,
-                            desktopTurnRunning:
-                                isDesktopHermesComposer &&
-                                desktopTurnState ==
-                                    HermesDesktopTurnState.running,
-                            allUploadsComplete: allUploadsComplete,
-                            placeholderBase: placeholderBase,
-                            placeholderFocused: placeholderFocused,
-                            contentPadding: const EdgeInsets.symmetric(
-                              vertical: Spacing.xs,
+                      // 致学超脑AI：键盘收起时长按判定期间屏蔽 TextField 自身的
+                      // 指针聚焦——它会在 down/up 自行弹键盘，造成语音与键盘同时
+                      // 打开。轻点在 up 回调里主动 requestFocus；键盘弹出时
+                      // absorbing=false，选字/复制/iOS 长按选词原样保留。
+                      child: AbsorbPointer(
+                        absorbing: keyboardCollapsed,
+                        child: Center(
+                          child: SizedBox(
+                            width: double.infinity,
+                            child: _buildComposerTextField(
+                              brightness: brightness,
+                              sendOnEnter: sendOnEnter,
+                              voiceAvailable: voiceAvailable,
+                              isGenerating: isGenerating,
+                              desktopTurnRunning:
+                                  isDesktopHermesComposer &&
+                                  desktopTurnState ==
+                                      HermesDesktopTurnState.running,
+                              allUploadsComplete: allUploadsComplete,
+                              placeholderBase: placeholderBase,
+                              placeholderFocused: placeholderFocused,
+                              contentPadding: const EdgeInsets.symmetric(
+                                vertical: Spacing.xs,
+                              ),
+                              isActive: isActive,
+                              attachPttLongPress: false,
                             ),
-                            isActive: isActive,
-                            attachPttLongPress: false,
                           ),
                         ),
                       ),
@@ -6864,6 +6874,14 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     _pttLongPressTimer?.cancel();
     _pttComposerDownPos = event.position;
     _pttLongPressFired = false;
+    // 致学超脑AI：键盘收起态按下就先确保输入焦点与键盘都收起，让整段长按
+    // 判定期间都只可能是语音态；轻点在 up 回调里再主动恢复聚焦。
+    _focusNode.unfocus();
+    try {
+      SystemChannels.textInput.invokeMethod('TextInput.hide');
+    } catch (_) {
+      // 收起键盘失败不影响语音启动。
+    }
     _pttLongPressTimer = Timer(const Duration(milliseconds: 300), () {
       _pttLongPressTimer = null;
       if (!mounted || _pttComposerDownPos == null) return;
@@ -6896,13 +6914,28 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     }
   }
 
-  /// 松手：已唤起语音则结束并提交；否则不干预，让 TextField 处理这次轻点。
+  /// 松手：已唤起语音则结束并提交；键盘收起态的轻点则主动恢复聚焦弹键盘。
   void _handleComposerPttUp(PointerUpEvent event) {
     _pttLongPressTimer?.cancel();
     _pttLongPressTimer = null;
+    final wasPttCandidate = _pttComposerDownPos != null;
     _pttComposerDownPos = null;
-    if (!_pttLongPressFired) return;
+    if (!_pttLongPressFired) {
+      // 致学超脑AI：只有「键盘收起态按下且未触发语音」才是被屏蔽了聚焦的轻点，
+      // 这里主动恢复聚焦弹出键盘；拖动已取消的 downPos 为空则不动。
+      if (wasPttCandidate && mounted) {
+        unawaited(_hideAttachmentPanels(restoreFallbackKeyboard: true));
+        try {
+          ref.read(composerAutofocusEnabledProvider.notifier).set(true);
+        } catch (_) {
+          // 全局抑制开关不可用时保持原状。
+        }
+        _ensureFocusedIfEnabled();
+      }
+      return;
+    }
     _pttLongPressFired = false;
+    // 长按已唤起语音：松手只结束录音，绝不再聚焦弹键盘。
     unawaited(_endPtt());
   }
 

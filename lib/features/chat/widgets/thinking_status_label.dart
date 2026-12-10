@@ -44,6 +44,9 @@ class ThinkingStatusLabel extends StatefulWidget {
   static const Duration sweepDuration = Duration(milliseconds: 1350);
   static const Duration restDuration = Duration(milliseconds: 1450);
 
+  /// 致学超脑AI：「正在思考」后追加的呼吸点，明暗交替给出持续活动反馈。
+  static const Duration dotBreathInterval = Duration(milliseconds: 600);
+
   @override
   State<ThinkingStatusLabel> createState() => _ThinkingStatusLabelState();
 }
@@ -52,10 +55,12 @@ class _ThinkingStatusLabelState extends State<ThinkingStatusLabel>
     with WidgetsBindingObserver {
   Timer? _sweepTimer;
   Timer? _clockTimer;
+  Timer? _dotTimer;
 
   /// -1 while resting; 0..[ThinkingStatusLabel.sweepSteps] - 1 mid-sweep.
   final ValueNotifier<int> _sweepStep = ValueNotifier<int>(-1);
   final ValueNotifier<int> _elapsedSeconds = ValueNotifier<int>(0);
+  final ValueNotifier<bool> _dotLit = ValueNotifier<bool>(true);
 
   bool _tickerModeEnabled = true;
   bool _appForeground = true;
@@ -103,6 +108,7 @@ class _ThinkingStatusLabelState extends State<ThinkingStatusLabel>
       _clockTimer?.cancel();
       _clockTimer = null;
       _stopSweep();
+      _stopDotBreath();
       return;
     }
     _clockTimer ??= Timer.periodic(
@@ -111,9 +117,24 @@ class _ThinkingStatusLabelState extends State<ThinkingStatusLabel>
     );
     if (widget.animate) {
       if (_sweepTimer == null) _scheduleSweep(ThinkingStatusLabel.restDuration);
+      _dotTimer ??= Timer.periodic(
+        ThinkingStatusLabel.dotBreathInterval,
+        (_) {
+          if (!mounted) return;
+          _dotLit.value = !_dotLit.value;
+        },
+      );
     } else {
       _stopSweep();
+      _stopDotBreath();
     }
+  }
+
+  /// 致学超脑AI：Reduce Motion / 后台时点保持常亮，不留下半透明的静止点。
+  void _stopDotBreath() {
+    _dotTimer?.cancel();
+    _dotTimer = null;
+    _dotLit.value = true;
   }
 
   void _stopSweep() {
@@ -157,8 +178,10 @@ class _ThinkingStatusLabelState extends State<ThinkingStatusLabel>
     WidgetsBinding.instance.removeObserver(this);
     _sweepTimer?.cancel();
     _clockTimer?.cancel();
+    _dotTimer?.cancel();
     _sweepStep.dispose();
     _elapsedSeconds.dispose();
+    _dotLit.dispose();
     super.dispose();
   }
 
@@ -223,6 +246,28 @@ class _ThinkingStatusLabelState extends State<ThinkingStatusLabel>
                   },
                 ),
               ),
+            ),
+            // 致学超脑AI：label 后追加呼吸点，running 全程给出持续活动反馈。
+            ValueListenableBuilder<bool>(
+              valueListenable: _dotLit,
+              builder: (context, lit, _) {
+                return AnimatedOpacity(
+                  opacity: lit ? 1 : 0.2,
+                  duration: context.motionDuration(
+                    const Duration(milliseconds: 260),
+                  ),
+                  curve: Curves.easeInOut,
+                  child: Padding(
+                    padding: const EdgeInsetsDirectional.only(start: 3),
+                    child: Text(
+                      '.',
+                      style: labelStyle,
+                      strutStyle: strut,
+                      maxLines: 1,
+                    ),
+                  ),
+                );
+              },
             ),
             ValueListenableBuilder<int>(
               valueListenable: _elapsedSeconds,

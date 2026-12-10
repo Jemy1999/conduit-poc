@@ -312,7 +312,7 @@ void main() {
   );
 
   test(
-    'chatTurnPhaseForMessage treats responseDone as completed while streaming',
+    'chatTurnPhaseForMessage keeps running through the responseDone gap',
     () {
       final streaming = ChatMessage(
         id: 'assistant-1',
@@ -327,7 +327,7 @@ void main() {
         chatTurnPhaseForMessage(
           streaming.copyWith(metadata: const {'responseDone': true}),
         ),
-        ChatTurnPhase.completed,
+        ChatTurnPhase.running,
       );
       // The explicit override still wins for the running case.
       expect(

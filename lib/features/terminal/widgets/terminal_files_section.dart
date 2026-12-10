@@ -419,6 +419,22 @@ Future<bool> _presentEntryWithQuickLook({
   }
 }
 
+/// 致学超脑AI：只有这些已知纯文本扩展名允许降级成 .txt 预览。
+/// PDF/Word/Excel/图片等二进制格式一律不在白名单内，禁止文本转换导致格式丢失。
+bool _isTextPreviewFileName(String name) {
+  const textExtensions = <String>[
+    '.txt', '.text', '.md', '.markdown', '.json', '.log', '.csv',
+    '.yaml', '.yml', '.xml', '.ini', '.cfg', '.conf', '.toml',
+    '.py', '.dart', '.js', '.jsx', '.ts', '.tsx', '.html', '.htm',
+    '.css', '.scss', '.sh', '.bash', '.sql', '.properties', '.env',
+  ];
+  final lower = name.toLowerCase();
+  for (final ext in textExtensions) {
+    if (lower.endsWith(ext)) return true;
+  }
+  return false;
+}
+
 /// 只保留文件名里的合法字符并保留扩展名，避免路径分隔符和双写扩展名。
 String _quickLookFileName(String displayName) {
   final sanitized = displayName
@@ -440,17 +456,22 @@ Future<void> showTerminalFilePreview(
 }) async {
   final operationContext = coordinator.captureOperationContext();
   if (operationContext == null) return;
-  final preview = await coordinator.readEntry(operationContext, entry);
+  // 致学超脑AI：iOS 走 /files/view 取原始字节，QuickLook 按真实扩展名保真预览；
+  // 非 iOS 沿用 /files/read 的旧路径，保留原有 Flutter 降级预览。
+  final useNativeViewer = NativeImageViewerBridge.instance.supportsNativeViewer;
+  final preview = useNativeViewer
+      ? await coordinator.readEntryBytes(operationContext, entry)
+      : await coordinator.readEntry(operationContext, entry);
   if (preview == null || !context.mounted || isCurrent?.call() == false) {
     return;
   }
 
-  // 致学超脑AI：iOS 上把文件字节写成带正确扩展名的临时文件，交给系统
-  // QuickLook 全屏保真预览（PDF/Word/Excel/图片均可缩放、分页）。
+  // 致学超脑AI：原始字节写成带正确扩展名的临时文件交给系统 QuickLook 全屏
+  // 保真预览（PDF/Word/Excel/图片均可缩放、分页），绝不再转成 TXT。
   // present 返回 false 时降级到下面的 Flutter 预览，绝不留空白。
-  if (preview.bytes != null &&
-      preview.bytes!.isNotEmpty &&
-      NativeImageViewerBridge.instance.supportsNativeViewer) {
+  if (useNativeViewer &&
+      preview.bytes != null &&
+      preview.bytes!.isNotEmpty) {
     final shown = await _presentEntryWithQuickLook(
       entry: entry,
       bytes: preview.bytes!,
@@ -459,10 +480,11 @@ Future<void> showTerminalFilePreview(
     if (!context.mounted) return;
   }
 
-  // 致学超脑AI：文本文件可能只有 text 没有 bytes，同样写成带 .txt 扩展名的
-  // 临时文件交给系统 QuickLook 全屏预览，而不是退化成小浮窗。失败仍走下方降级。
-  if (NativeImageViewerBridge.instance.supportsNativeViewer &&
-      (preview.bytes == null || preview.bytes!.isEmpty)) {
+  // 致学超脑AI：仅真正的文本文件（扩展名白名单）才允许降级写成 .txt；
+  // PDF/Word/Excel/图片等二进制文件禁止走文本分支，宁可提示不可用。
+  if (useNativeViewer &&
+      (preview.bytes == null || preview.bytes!.isEmpty) &&
+      _isTextPreviewFileName(entry.displayName)) {
     final text = preview.text;
     if (text != null && text.isNotEmpty) {
       var name = _quickLookFileName(entry.displayName);
@@ -475,6 +497,21 @@ Future<void> showTerminalFilePreview(
       if (shown) return;
       if (!context.mounted) return;
     }
+  }
+
+  // 致学超脑AI：QuickLook 失败后的 Flutter 降级——原始字节的文本文件按
+  // 白名单解码回文本，避免 iOS 上文本预览变成“不可用”。二进制文件不解码。
+  var fallbackPreview = preview;
+  if (useNativeViewer &&
+      fallbackPreview.text == null &&
+      fallbackPreview.bytes != null &&
+      _isTextPreviewFileName(entry.displayName)) {
+    fallbackPreview = TerminalFileReadResult(
+      fileName: fallbackPreview.fileName,
+      contentType: fallbackPreview.contentType,
+      bytes: fallbackPreview.bytes,
+      text: utf8.decode(fallbackPreview.bytes!, allowMalformed: true),
+    );
   }
 
   final l10n = AppLocalizations.of(context)!;
@@ -491,7 +528,7 @@ Future<void> showTerminalFilePreview(
         content: _terminalPreviewContent(
           dialogContext,
           l10n,
-          preview,
+          fallbackPreview,
           page: page,
         ),
         actions: [

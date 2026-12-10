@@ -21,7 +21,7 @@ String _elapsedText(WidgetTester tester) {
   final texts = tester
       .widgetList<Text>(find.byType(Text))
       .map((text) => text.data ?? '')
-      .where((data) => data != 'Thinking…')
+      .where((data) => data != 'Thinking…' && data != '.')
       .toList();
   return texts.join();
 }

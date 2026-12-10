@@ -412,6 +412,37 @@ class TerminalBrowserController with TerminalChangeNotifier {
     }
   }
 
+  /// 资料库预览专用：走 /files/view 取原始字节，不经 /files/read 的文本转换，
+  /// 保证 PDF/Word/Excel/图片的格式与内容保真（文件名仍取真实扩展名）。
+  Future<TerminalFileReadResult?> readEntryBytes(
+    TerminalBrowserOperationContext operationContext,
+    TerminalFileEntry entry,
+  ) async {
+    if (!_isCurrentOperationContext(operationContext)) {
+      return null;
+    }
+    try {
+      final downloaded = await operationContext.service.downloadFile(
+        operationContext.server,
+        entry.path,
+        sessionScopeId: operationContext.sessionScopeId,
+      );
+      if (!_isCurrentOperationContext(operationContext)) {
+        return null;
+      }
+      return TerminalFileReadResult(
+        fileName: downloaded.fileName,
+        contentType: downloaded.contentType,
+        bytes: downloaded.bytes,
+      );
+    } catch (_) {
+      if (_isCurrentOperationContext(operationContext)) {
+        _onFailure(TerminalBrowserFailure.loadFiles);
+      }
+      return null;
+    }
+  }
+
   Future<void> downloadEntry(
     TerminalBrowserOperationContext operationContext,
     TerminalFileEntry entry,

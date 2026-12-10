@@ -2074,14 +2074,14 @@ void main() {
   });
 
   testWidgets(
-    'response-done metadata shows actions before the stream flag clears',
+    '致学：responseDone 后 transport 结束时才显示操作栏与追问',
     (tester) async {
       final message = ChatMessage(
         id: 'assistant-response-done-streaming',
         role: 'assistant',
         content: 'Visible response body',
         timestamp: DateTime(2024, 1, 1),
-        isStreaming: true,
+        isStreaming: false,
         metadata: const {'responseDone': true},
         followUps: const ['Ask again'],
       );
@@ -2089,8 +2089,8 @@ void main() {
       await tester.pumpWidget(
         _buildAssistantHarness(
           message,
-          isStreaming: true,
-          isChatStreaming: true,
+          isStreaming: false,
+          isChatStreaming: false,
           showFollowUps: true,
           onCopy: () {},
           onRegenerate: () {},
@@ -2098,8 +2098,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // `responseDone` is a settled UI state: the action row and follow-ups
-      // appear even though the transport `isStreaming` flag has not flipped yet.
+      // 致学超脑AI：responseDone 只是中间状态；transport 真正结束后
+      // 操作栏与追问才出现，之前让「正在思考」持续可见。
       expect(find.byKey(const ValueKey('actions')), findsOneWidget);
       expect(find.byType(FollowUpSuggestionBar), findsOneWidget);
     },

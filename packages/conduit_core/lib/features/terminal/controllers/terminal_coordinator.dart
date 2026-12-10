@@ -194,6 +194,12 @@ final class TerminalCoordinator<S extends TerminalScreen>
     TerminalFileEntry entry,
   ) => _browserController.readEntry(operationContext, entry);
 
+  /// 资料库预览用原始字节（/files/view），不经文本转换。
+  Future<TerminalFileReadResult?> readEntryBytes(
+    TerminalBrowserOperationContext operationContext,
+    TerminalFileEntry entry,
+  ) => _browserController.readEntryBytes(operationContext, entry);
+
   Future<void> downloadEntry(
     TerminalBrowserOperationContext operationContext,
     TerminalFileEntry entry,

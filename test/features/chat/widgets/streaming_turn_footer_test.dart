@@ -86,7 +86,7 @@ void main() {
     expect(find.byKey(const ValueKey('typing')), findsOneWidget);
   });
 
-  testWidgets('spells out the wait until the reply shows anything', (
+  testWidgets('致学：running 全程显示「正在思考」，正文出现也不收起', (
     tester,
   ) async {
     final container = _buildContainer();
@@ -113,12 +113,12 @@ void main() {
       ),
     );
     await tester.pump();
-    // The label leaves; the orbit stays where it was.
-    expect(find.byType(ThinkingStatusLabel), findsNothing);
+    // 致学超脑AI：正文出现后标签与转圈都保持，活动反馈不中断。
+    expect(find.byType(ThinkingStatusLabel), findsOneWidget);
     expect(find.byType(ConduitStreamingOrbit), findsOneWidget);
   });
 
-  test('the thinking label yields to anything the reply shows', () {
+  test('致学：正文与工具状态出现时思考标签仍常驻', () {
     final empty = ChatMessage(
       id: 'assistant-live',
       role: 'assistant',
@@ -132,7 +132,7 @@ void main() {
     );
     expect(
       shouldShowThinkingLabel(message: empty, hasStreamedContent: true),
-      isFalse,
+      isTrue,
     );
     expect(
       shouldShowThinkingLabel(
@@ -143,7 +143,7 @@ void main() {
         ),
         hasStreamedContent: false,
       ),
-      isFalse,
+      isTrue,
     );
     expect(
       shouldShowThinkingLabel(
@@ -280,13 +280,13 @@ void main() {
         ),
         isTrue,
       );
-      // `responseDone` settles the turn even while the transport flag is still
-      // streaming, so the typing footer must hide (the "responseDone gap").
+      // 致学超脑AI：responseDone 只是中间状态，transport 仍在 streaming 时
+      // 活动反馈必须常驻，不能因它提前隐藏（"responseDone gap"）。
       expect(
         shouldShowStreamingTurnFooter(
           message: streaming.copyWith(metadata: const {'responseDone': true}),
         ),
-        isFalse,
+        isTrue,
       );
       expect(
         shouldShowStreamingTurnFooter(
@@ -607,12 +607,15 @@ void main() {
         await tester.pump();
         expect(_lightImpactCalls(calls), hasLength(1));
 
-        // Settling (responseDone) hides the footer and re-arms the guard via
-        // _syncRunningHaptic(false) — without a message-id change.
+        // 致学超脑AI：只有 transport 真正结束（isStreaming=false）加 responseDone
+        // 才隐藏 footer 并经 _syncRunningHaptic(false) 重置守卫，id 不变。
         await tester.pumpWidget(
           _buildHarness(
             container: container,
-            message: running.copyWith(metadata: const {'responseDone': true}),
+            message: running.copyWith(
+              isStreaming: false,
+              metadata: const {'responseDone': true},
+            ),
           ),
         );
         await tester.pump();

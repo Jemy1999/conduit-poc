@@ -22,11 +22,10 @@ ChatTurnPhase chatTurnPhaseForMessage(
     return ChatTurnPhase.failed;
   }
   final effectiveStreaming = isStreaming ?? message.isStreaming;
-  // `responseDone` is a settled UI state: the response is finalized even though
-  // the transport `isStreaming` flag may not have flipped yet (the "responseDone
-  // gap"). Treat it as completed so the typing footer hides and the action row
-  // appears without waiting for the trailing `done` event.
-  if (effectiveStreaming && message.metadata?['responseDone'] != true) {
+  // 致学超脑AI：transport 还在 streaming 时活动反馈必须常驻。responseDone 只是
+  // done 事件之前发出的中间状态，工具调用等后续处理仍可能继续；若据此提前
+  // 进入 completed，「正在思考」会突然消失。只有 transport 真正结束才收尾。
+  if (effectiveStreaming) {
     return ChatTurnPhase.running;
   }
   return message.error != null ? ChatTurnPhase.failed : ChatTurnPhase.completed;
