@@ -6966,6 +6966,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         _showVoiceUnavailable('语音输入不可用');
         return;
       }
+      // 致学超脑AI：「按住说话」是松手即发语义。开启一次性开关，禁用
+      // VAD 停顿 / 本机 final / 静音超时 / done 等所有提前自动 stop，
+      // 按住期间只累积全文，唯一提交点是 _endPtt 的松手。
+      service.setHoldUntilManualStopForNextListen(true);
       final stream = await service.beginListening();
       _pttTextSub?.cancel();
       _pttTextSub = stream.listen((chunk) {
@@ -6987,6 +6991,9 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         }
       });
     } catch (_) {
+      // 致学超脑AI：启动失败也要清掉「按住说话」请求，避免污染下一次录音。
+      // 注意 service 是 try 内局部变量，此处须用 getter 重新取。
+      _voiceInputService.setHoldUntilManualStopForNextListen(false);
       _finishPtt(cancel: true);
       _showVoiceUnavailable('语音输入启动失败');
     }

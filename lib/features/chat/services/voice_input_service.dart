@@ -114,6 +114,10 @@ class VoiceInputService implements VoiceModeInput {
   bool _nativeCaptureDetachedForResponseWait = false;
   bool _nativeAccumulateResultsForCurrentListen = true;
   bool _holdServerRecorderForResponseWait = false;
+  /// 致学超脑AI：PTT「按住说话」一次性开关。开启后本次录音只累积不结算，
+  /// VAD 停顿、本机 final、静音超时等自动 stop 全部禁用，只由松手停止。
+  bool _holdUntilManualStopRequestedForNextListen = false;
+  bool _holdUntilManualStopForCurrentListen = false;
   int _listenGeneration = 0;
   String? _configuredLocaleId;
   String? _selectedLocaleId;
@@ -637,7 +641,10 @@ class VoiceInputService implements VoiceModeInput {
           ),
         );
       case 'done':
-        if (_isListening && !_usingServerStt) {
+        // 致学超脑AI：PTT 按住说话时忽略引擎的 done 自动收尾，松手才停。
+        if (_isListening &&
+            !_usingServerStt &&
+            !_holdUntilManualStopForCurrentListen) {
           unawaited(_stopListening());
         }
     }
@@ -661,11 +668,14 @@ class VoiceInputService implements VoiceModeInput {
     }
     if (isFinal) {
       _receivedFinalResult = true;
-      if (_shouldSettleNativeDictation(
-        isFinal: true,
-        nativeAccumulateResults: _nativeAccumulateResultsForCurrentListen,
-        usingServerStt: _usingServerStt,
-      )) {
+      // 致学超脑AI：PTT 按住说话时绝不因 final 结果自动 settle/stop，
+      // 累积全文照常投递给 textStream 做实时预览，唯一提交点是松手。
+      if (!_holdUntilManualStopForCurrentListen &&
+          _shouldSettleNativeDictation(
+            isFinal: true,
+            nativeAccumulateResults: _nativeAccumulateResultsForCurrentListen,
+            usingServerStt: _usingServerStt,
+          )) {
         _scheduleNativeDictationSettle();
       }
     } else {
@@ -682,7 +692,9 @@ class VoiceInputService implements VoiceModeInput {
   void _scheduleNativeDictationSettle() {
     _nativeDictationSettleTimer?.cancel();
     _nativeDictationSettleTimer = Timer(_nativeDictationFinalSettleDelay, () {
-      if (!_isListening ||
+      // 致学超脑AI：PTT 按住说话时定时器也不得提前 stop（双保险）。
+      if (_holdUntilManualStopForCurrentListen ||
+          !_isListening ||
           !_usingNativeLocalStt ||
           !_nativeAccumulateResultsForCurrentListen ||
           _usingServerStt) {
@@ -740,6 +752,12 @@ class VoiceInputService implements VoiceModeInput {
     required int stopRequests,
     required VoiceInputRecording? recording,
   }) async {
+    // 致学超脑AI：在入口即消费「按住说话」请求，保证任何提前返回路径都不会
+    // 把开关残留给下一次非 PTT 录音。
+    _holdUntilManualStopForCurrentListen =
+        _holdUntilManualStopRequestedForNextListen;
+    _holdUntilManualStopRequestedForNextListen = false;
+
     if (!_isInitialized) {
       throw Exception('Voice input not initialized');
     }
@@ -892,6 +910,18 @@ class VoiceInputService implements VoiceModeInput {
     }
 
     return _textStreamController?.stream ?? const Stream<String>.empty();
+  }
+
+  /// 致学超脑AI：PTT「按住说话」专用开关。
+  ///
+  /// 开启后，紧接着的一次 listen 只把识别文本累积投递到 [textStream] 供实时
+  /// 预览，绝不因 VAD 停顿、本机 STT final、静音超时或引擎 done 事件自动
+  /// stop；唯一停止点是用户松手触发的 [stopListening]。
+  /// 开关在下一次 listen 启动时自动消费并复位，不影响语音通话等其它链路。
+  /// 此处刻意不改 [beginListening]/[startListening] 的方法签名，以免破坏
+  /// 测试替身里已有的 @override，避免引入编译错误。
+  void setHoldUntilManualStopForNextListen(bool enabled) {
+    _holdUntilManualStopRequestedForNextListen = enabled;
   }
 
   /// Centralized entry point to begin voice recognition.
@@ -1257,7 +1287,9 @@ class VoiceInputService implements VoiceModeInput {
       endSpeechPadFrames: _vadEndSpeechPadFrames,
       positiveSpeechThreshold: _vadPositiveSpeechThreshold,
       negativeSpeechThreshold: _vadNegativeSpeechThreshold,
-      submitUserSpeechOnPause: true,
+      // 致学超脑AI：PTT「按住说话」全程不结算；说话停顿不向 onSpeechEnd
+      // 吐片段，整段语音留到用户松手 stop 时一次性交给云端 STT。
+      submitUserSpeechOnPause: !_holdUntilManualStopForCurrentListen,
       audioStream: audioStream,
     );
   }
@@ -1276,7 +1308,9 @@ class VoiceInputService implements VoiceModeInput {
           : (Float64List(pending.length + samples.length)
               ..setAll(0, pending)
               ..setAll(pending.length, samples));
-      if (_isListening) {
+      // 致学超脑AI：PTT 按住说话期间，停顿不再自动 stop/结算；样本照常
+      // 累积，等用户松手 _stopListening 时一并交给云端 STT，绝不丢前半段。
+      if (_isListening && !_holdUntilManualStopForCurrentListen) {
         unawaited(
           _stopListening(
             holdServerRecorderForResponseWait:
@@ -1334,6 +1368,8 @@ class VoiceInputService implements VoiceModeInput {
           listenGeneration != _listenGeneration) {
         return;
       }
+      // 致学超脑AI：PTT 按住说话不因静音超时提前结算，松手才停。
+      if (_holdUntilManualStopForCurrentListen) return;
       unawaited(_stopListening());
     });
   }

@@ -3287,10 +3287,14 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       layoutMetadata: layoutMetadata,
       suppressStreamingHaptics: suppressAssistantStreamingHaptics,
     );
-    final hideForInitialPin = debugShouldHideTranscriptForInitialPinForTesting(
-      settleImmediately: _pinShouldSettleImmediately,
-      positionSettled: _pinToTopPositionSettled,
-    );
+    // 致学超脑AI：空对话发首条消息时占位 assistant 已 isStreaming，「正在思考」
+    // 必须从第一帧可见，不能被 pin 定位动画隐藏；其余场景行为完全不变。
+    final hideForInitialPin =
+        debugShouldHideTranscriptForInitialPinForTesting(
+          settleImmediately: _pinShouldSettleImmediately,
+          positionSettled: _pinToTopPositionSettled,
+        ) &&
+        !timeline.hasRunningTurn;
 
     final viewportWidth = MediaQuery.sizeOf(context).width;
     final textScale = MediaQuery.textScalerOf(context).scale(1);
