@@ -43,6 +43,11 @@ abstract final class LocaleDisplayFormatters {
   static String shortDate(BuildContext context, DateTime value) =>
       DateFormat.MMMd(_locale(context)).format(value);
 
+  /// 致学超脑AI：资料库文件时间用带年份的本地化日期，例如
+  /// 中文「2026年11月24日」/ 英文「Nov 24, 2026」，便于区分同名文件。
+  static String fileDate(BuildContext context, DateTime value) =>
+      DateFormat.yMMMd(_locale(context)).format(value);
+
   static String compactRelativeTime(BuildContext context, DateTime value) {
     final l10n = AppLocalizations.of(context)!;
     return relativeTime(l10n, value, locale: _locale(context));

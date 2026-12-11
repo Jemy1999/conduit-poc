@@ -322,6 +322,7 @@ class ChatTimelineViewport extends StatefulWidget {
     this.liveFooter,
     this.trailingContent,
     this.hideUntilSettled = false,
+    this.forceVisible = false,
     this.rowRebuildKeys = const <Object?>[],
     this.estimateRowExtent,
     this.onRowExtentMeasured,
@@ -371,6 +372,11 @@ class ChatTimelineViewport extends StatefulWidget {
   final bool followLatest;
   final bool pinAutomatic;
   final bool hideUntilSettled;
+
+  /// A running turn's live footer must be on screen from the very first
+  /// frame, even while the initial scroll pin is unresolved. Without this
+  /// the transcript-wide opacity fade also hides "正在思考".
+  final bool forceVisible;
   final VoidCallback onPointerDown;
   final VoidCallback onUserDragStart;
   final VoidCallback onUserDragEnd;
@@ -2283,9 +2289,11 @@ class _ChatTimelineViewportState extends State<ChatTimelineViewport>
   @override
   Widget build(BuildContext context) {
     final centerIndex = _centerIndex;
-    final shouldHide =
-        (!_initialPositionResolved && !_initialEmptyFallbackVisible) ||
-        widget.hideUntilSettled;
+    // 致学超脑AI：running 时强制整段 transcript 可见——pin 定位动画的淡出
+    // 不能把 liveFooter 的「正在思考」一起 opacity:0 藏掉；发出即显示。
+    final shouldHide = !widget.forceVisible &&
+        ((!_initialPositionResolved && !_initialEmptyFallbackVisible) ||
+            widget.hideUntilSettled);
     return LayoutBuilder(
       builder: (context, constraints) {
         final viewportHeight = constraints.maxHeight;

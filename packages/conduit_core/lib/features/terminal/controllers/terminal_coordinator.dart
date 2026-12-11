@@ -211,6 +211,17 @@ final class TerminalCoordinator<S extends TerminalScreen>
     String newName,
   ) => _browserController.renameEntry(operationContext, entry, newName);
 
+  /// 致学超脑AI：把资料库文件移动到其他目录。
+  Future<void> moveEntryTo(
+    TerminalBrowserOperationContext operationContext,
+    TerminalFileEntry entry,
+    String destinationDirectory,
+  ) => _browserController.moveEntryTo(
+    operationContext,
+    entry,
+    destinationDirectory,
+  );
+
   Future<void> deleteEntry(
     TerminalBrowserOperationContext operationContext,
     TerminalFileEntry entry,

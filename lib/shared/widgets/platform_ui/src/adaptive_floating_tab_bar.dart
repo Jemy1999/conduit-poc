@@ -103,12 +103,17 @@ class AdaptiveFloatingBarAction {
     required this.icon,
     required this.sfSymbol,
     required this.onPressed,
+    this.extended = false,
   });
 
   final String label;
   final IconData icon;
   final String sfSymbol;
   final VoidCallback onPressed;
+
+  /// 致学超脑AI：为 true 时把圆点图标按钮改成带文字的圆角描边按钮
+  /// （图标 + 文字），让「新建任务」这类操作一眼可懂。默认保持原有圆形。
+  final bool extended;
 }
 
 /// Tabs at the leading edge and a round [action] at the trailing edge,
@@ -329,7 +334,53 @@ class AdaptiveFloatingTabBar extends StatelessWidget {
     );
   }
 
+  /// 致学超脑AI：带文字的圆角描边按钮，替代只有一个小圆点的悬浮按钮。
+  /// 用 Flutter 绘制，保证各平台（含 iOS 26）都显示图标 + 文字。
+  Widget buildExtendedAction(BuildContext context, {required double height}) {
+    final theme = Theme.of(context);
+    final foreground = actionForegroundColor ?? theme.colorScheme.primary;
+    // 致学超脑AI：描边色跟随按钮前景色，避免复用 tabs 胶囊的 borderColor。
+    final outline = actionForegroundColor ?? theme.colorScheme.outline;
+    final radius = BorderRadius.circular(height / 2);
+    return Semantics(
+      key: actionKey,
+      label: action.label,
+      button: true,
+      excludeSemantics: true,
+      onTap: action.onPressed,
+      child: Material(
+        color: actionBackgroundColor ?? Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: BorderSide(color: outline),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: action.onPressed,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(action.icon, size: 20, color: foreground),
+                const SizedBox(width: 6),
+                Text(
+                  action.label,
+                  style: (theme.textTheme.labelLarge ?? const TextStyle())
+                      .copyWith(color: foreground, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildAction() {
+    if (action.extended) {
+      return buildExtendedAction(context, height: controlExtent);
+    }
     if (!PlatformUiCapabilities.isIOS) {
       return SizedBox.square(
         key: actionKey,
@@ -438,26 +489,30 @@ class _NativeFloatingTabBarState extends State<_NativeFloatingTabBar> {
             end: bar.edgeInset,
             bottom: bottomInset,
           ),
-          // The glass button has no label of its own; announce one control.
-          child: Semantics(
-            key: bar.actionKey,
-            label: action.label,
-            button: true,
-            excludeSemantics: true,
-            onTap: action.onPressed,
-            child: NativeGlassIconButton(
-              onPressed: action.onPressed,
-              symbol: SFSymbol(
-                action.sfSymbol,
-                size:
-                    bar.actionSymbolSize *
-                    metrics.platter /
-                    _kActionSymbolScaleExtent,
-                color: bar.actionForegroundColor,
-              ),
-              dimension: metrics.platter,
-            ),
-          ),
+          // 致学超脑AI：带文字的「新建任务」按钮在 iOS 26 也用 Flutter
+          // 绘制，避免原生玻璃按钮只显示一个看不懂的小圆点。
+          child: action.extended
+              ? bar.buildExtendedAction(context, height: metrics.platter)
+              // The glass button has no label of its own; announce one control.
+              : Semantics(
+                  key: bar.actionKey,
+                  label: action.label,
+                  button: true,
+                  excludeSemantics: true,
+                  onTap: action.onPressed,
+                  child: NativeGlassIconButton(
+                    onPressed: action.onPressed,
+                    symbol: SFSymbol(
+                      action.sfSymbol,
+                      size:
+                          bar.actionSymbolSize *
+                          metrics.platter /
+                          _kActionSymbolScaleExtent,
+                      color: bar.actionForegroundColor,
+                    ),
+                    dimension: metrics.platter,
+                  ),
+                ),
         ),
       ],
     );

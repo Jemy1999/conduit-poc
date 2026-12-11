@@ -275,9 +275,12 @@ class SettingsService {
   }
 
   /// Whether the optional sliding sidebar replaces the tabbed layout.
+  ///
+  /// 致学超脑AI：默认开启「合并侧边栏标签页」，资料库等目的地在主面板
+  /// 前台展示，避免用户点顶栏资料库图标后在后台切换却看不到内容。
   static Future<bool> getSlidingSidebarEnabled() {
     return Future.value(
-      _getPreference<bool>(PreferenceKeys.slidingSidebarEnabled) ?? false,
+      _getPreference<bool>(PreferenceKeys.slidingSidebarEnabled) ?? true,
     );
   }
 
@@ -809,8 +812,9 @@ class SettingsService {
       hermesShowScheduledSessions:
           get<bool>(PreferenceKeys.hermesShowScheduledSessions) ?? true,
       darkMode: get<bool>(_darkModeKey) ?? true,
+      // 致学超脑AI：默认开启合并侧边栏标签页（资料库等目的地在前台展示）。
       slidingSidebarEnabled:
-          get<bool>(PreferenceKeys.slidingSidebarEnabled) ?? false,
+          get<bool>(PreferenceKeys.slidingSidebarEnabled) ?? true,
       defaultModel: get<String>(_defaultModelKey),
       openRouterImageGenerationModel: get<String>(
         _openRouterImageGenerationModelKey,
@@ -1063,7 +1067,8 @@ class AppSettings {
     this.showModelNameInComposer = false,
     this.hermesShowScheduledSessions = true,
     this.darkMode = true,
-    this.slidingSidebarEnabled = false,
+    // 致学超脑AI：默认开启合并侧边栏标签页（资料库等目的地在前台展示）。
+    this.slidingSidebarEnabled = true,
     this.defaultModel,
     this.openRouterImageGenerationModel,
     this.voiceLocaleId,

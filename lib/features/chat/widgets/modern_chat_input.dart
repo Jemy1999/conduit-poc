@@ -667,6 +667,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   BorderRadius? _cachedComposerGlassRadius;
   Widget? _cachedComposerGlassBackdrop;
   bool _pendingFocus = false;
+  // 致学超脑AI：显式聚焦代次。每次用户主动轻点输入区/点键盘图标强制聚焦都
+  // 递增；composerAutofocusEnabledProvider 的误置 false 若晚于本次递增到达，
+  // 其延迟 unfocus 必须跳过，否则会把刚建立的光标与键盘立刻收走。
+  int _composerExplicitFocusGeneration = 0;
   bool _isRecording = false;
 
   ComposerRecordingSession? _recordingSession;
@@ -722,9 +726,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   bool _pttLongPressFired = false;
   double _pttAmplitude = 0.0;
   static const _voiceTranscriptCorrector = VoiceTranscriptCorrector();
-  // 致学超脑AI：默认进入「按住说话」整条语音模式；点左端键盘图标切到打字，
-  // 打字模式加号旁的语音图标再切回来（显式按钮切换，不再依赖手势判别）。
-  bool _voiceBarMode = true;
+  // 致学超脑AI：默认进入打字模式——输入区始终可点、光标可进、键盘可弹。
+  // 语音不再由默认态或长按触发；只有用户主动点左侧声波图标才切到「按住说话」，
+  // 再点键盘图标切回打字（显式按钮切换，不再依赖手势判别）。
+  bool _voiceBarMode = false;
 
   // 任务2：输入区上方已选技能标签，发送时作为技能命令随文本一起送出。
   List<WorkspaceSkillSummary> _selectedSkills =
@@ -1028,6 +1033,9 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   /// 门控，修复触摸输入条或滚动对话后键盘再也调不出的回归。
   void _forceFocusComposer() {
     if (!mounted || !widget.enabled) return;
+    // 标记一次显式聚焦意图：让在此之前排队的 provider true→false 延迟
+    // unfocus 失效，避免刚聚焦就被误置的开关再次收走键盘。
+    _composerExplicitFocusGeneration++;
     // 清掉上一轮可能残留的待处理标记，避免它把后续聚焦挡掉。
     _pendingFocus = false;
     try {
@@ -4189,8 +4197,17 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   Widget build(BuildContext context) {
     ref.listen<bool>(composerAutofocusEnabledProvider, (previous, next) {
       if ((previous ?? true) && !next) {
+        // 致学超脑AI：记下开关被置 false 时的显式聚焦代次。普通触摸/滚动
+        // 对话会把这个开关误置 false；若用户随后轻点输入区，代次会递增，
+        // 下面排队的 unfocus 必须跳过，否则刚建立的光标和键盘又被收走。
+        final focusGenerationAtToggle = _composerExplicitFocusGeneration;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted || _isDeactivated) return;
+          // 开关已被显式恢复，或期间出现新的显式聚焦意图：属于误置，不夺焦。
+          if (ref.read(composerAutofocusEnabledProvider)) return;
+          if (_composerExplicitFocusGeneration != focusGenerationAtToggle) {
+            return;
+          }
           if (_focusNode.hasFocus) {
             _focusNode.unfocus();
           }
@@ -4960,52 +4977,43 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
             Expanded(
               // 同一个 Row 的中间槽位：语音态是「按住说话」整块轻按区，
               // 打字态是 TextField。左右两侧的加号/麦克风/主按钮完全不动。
-              // 致学超脑AI：打字态用 translucent Listener 覆盖整条中间槽
-              // （含文字区与上下留白），300ms 长按唤起语音。键盘收起时 inner
-              // AbsorbPointer 暂时屏蔽 TextField 的聚焦；轻点在 up 里主动恢复。
-              // 语音态不包这层，避免与 _buildVoiceBar 自己的 Listener 重复触发。
+              // 致学超脑AI：打字态输入区必须始终可点——轻点直接由 TextField
+              // 自身的 onTap 请求焦点并弹出键盘。移除原先键盘收起时的
+              // AbsorbPointer（它吞掉指针，导致 onTap 走不到、光标进不去），
+              // 也不再由外层 Listener 介入 PTT 手势（见 _handleComposerPttDown）。
               child: useVoiceBar
                   ? _buildVoiceBar()
                   : SizedBox.expand(
-                    // 致学超脑AI：让 translucent Listener 的命中区撑满整个
-                    // 中间槽（含 TextField 上下留白），键盘收起时槽上下任意
-                    // 位置长按 ~300ms 都能唤起语音。Center + 定宽让 TextField
-                    // 保持原有宽度、固有高度与居中位置，点击/光标不变；
-                    // 左右按钮都在本槽之外，长按它们不会唤起语音。
-                    // 与 _buildVoiceBar 的 SizedBox.expand 写法保持一致。
+                    // 致学超脑AI：让中间槽的命中区撑满（含 TextField 上下留白），
+                    // 保证槽上下任意位置轻点都能落到 TextField；Listener 用
+                    // translucent 透传指针，不阻挡 TextField 的点击、光标与
+                    // iOS 选词。Center + 定宽让 TextField 保持原有宽度与位置。
                     child: Listener(
                       behavior: HitTestBehavior.translucent,
                       onPointerDown: _handleComposerPttDown,
                       onPointerMove: _handleComposerPttMove,
                       onPointerUp: _handleComposerPttUp,
                       onPointerCancel: _handleComposerPttCancel,
-                      // 致学超脑AI：键盘收起时长按判定期间屏蔽 TextField 自身的
-                      // 指针聚焦——它会在 down/up 自行弹键盘，造成语音与键盘同时
-                      // 打开。轻点在 up 回调里主动 requestFocus；键盘弹出时
-                      // absorbing=false，选字/复制/iOS 长按选词原样保留。
-                      child: AbsorbPointer(
-                        absorbing: keyboardCollapsed,
-                        child: Center(
-                          child: SizedBox(
-                            width: double.infinity,
-                            child: _buildComposerTextField(
-                              brightness: brightness,
-                              sendOnEnter: sendOnEnter,
-                              voiceAvailable: voiceAvailable,
-                              isGenerating: isGenerating,
-                              desktopTurnRunning:
-                                  isDesktopHermesComposer &&
-                                  desktopTurnState ==
-                                      HermesDesktopTurnState.running,
-                              allUploadsComplete: allUploadsComplete,
-                              placeholderBase: placeholderBase,
-                              placeholderFocused: placeholderFocused,
-                              contentPadding: const EdgeInsets.symmetric(
-                                vertical: Spacing.xs,
-                              ),
-                              isActive: isActive,
-                              attachPttLongPress: false,
+                      child: Center(
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: _buildComposerTextField(
+                            brightness: brightness,
+                            sendOnEnter: sendOnEnter,
+                            voiceAvailable: voiceAvailable,
+                            isGenerating: isGenerating,
+                            desktopTurnRunning:
+                                isDesktopHermesComposer &&
+                                desktopTurnState ==
+                                    HermesDesktopTurnState.running,
+                            allUploadsComplete: allUploadsComplete,
+                            placeholderBase: placeholderBase,
+                            placeholderFocused: placeholderFocused,
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: Spacing.xs,
                             ),
+                            isActive: isActive,
+                            attachPttLongPress: false,
                           ),
                         ),
                       ),
@@ -5386,8 +5394,8 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     required Color placeholderFocused,
     required EdgeInsetsGeometry contentPadding,
     required bool isActive,
-    // 致学超脑AI：compact 打字态长按交给外层整条 Listener（300ms）统一
-    // 处理，传 false 关掉内嵌的 500ms 长按，避免手势竞争与重复触发；
+    // 致学超脑AI：compact 打字态完全禁用长按唤语音（外层 Listener 也不再
+    // 介入 PTT），传 false 关掉内嵌的 500ms 长按，避免抢走光标与 iOS 选词；
     // expanded 保持默认 true，原有长按行为不变。
     bool attachPttLongPress = true,
   }) {
@@ -5404,10 +5412,12 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         try {
           ref.read(composerAutofocusEnabledProvider.notifier).set(true);
         } catch (_) {}
+        // 致学超脑AI：标记显式轻点，取消此前排队的误置 false 延迟 unfocus。
+        _composerExplicitFocusGeneration++;
         _ensureFocusedIfEnabled();
       },
-      // 致学超脑AI：compact 打字态长按交给外层整条 Listener（300ms），
-      // 这里置空以消除内嵌 500ms 长按的竞争与重复触发；轻点仍走 onTap。
+      // 致学超脑AI：compact 打字态不再有长按唤语音（外层 Listener 已不介入
+      // PTT），这里置空以消除内嵌 500ms 长按的竞争；轻点仍走 onTap。
       // expanded 保持默认 attachPttLongPress=true，原长按行为不变。
       onLongPressStart:
           attachPttLongPress ? (_) => unawaited(_startPtt()) : null,
@@ -6866,8 +6876,8 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
 
   /// 致学超脑AI：紧挨加号右侧的模式切换按钮。语音模式显示键盘点阵（点按切
   /// 打字），打字模式显示声波（点按切语音）——绝不再用 mic 图标，避免与右侧
-  /// 麦克风混淆。打字模式下长按声波可直接唤起语音（降级实现，不在 TextField
-  /// 外包 Listener，以免破坏输入与光标）。
+  /// 麦克风混淆。长按唤起语音只在用户主动切到「按住说话」模式后的
+  /// [_buildVoiceBar] 生效，打字态禁用长按，避免抢走输入焦点与光标。
   Widget _buildVoiceSwitchButton({required double size}) {
     final theme = context.conduitTheme;
     final bool inVoiceMode = _voiceBarMode;
@@ -6914,24 +6924,9 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
           );
         }
       },
-      // 致学超脑AI：打字模式长按左端声波图标直接唤起语音，松手即发送。
-      onLongPress: inVoiceMode
-          ? null
-          : () {
-              if (!mounted) return;
-              _focusNode.unfocus();
-              try {
-                SystemChannels.textInput.invokeMethod('TextInput.hide');
-              } catch (_) {
-                // 收起键盘失败不影响语音启动。
-              }
-              unawaited(_startPtt());
-            },
-      onLongPressMoveUpdate: inVoiceMode
-          ? null
-          : (details) => _movePtt(details.offsetFromOrigin.dy),
-      onLongPressEnd: inVoiceMode ? null : (_) => unawaited(_endPtt()),
-      onLongPressCancel: inVoiceMode ? null : () => _finishPtt(cancel: true),
+      // 致学超脑AI：打字态不再支持长按唤起语音——长按只属于用户主动切到的
+      // 「按住说话」模式（_buildVoiceBar）。此处不挂任何长按回调，避免与
+      // TextField 的选词、光标以及轻点聚焦竞争。
       child: SizedBox(
         width: size,
         height: size,
@@ -6946,17 +6941,17 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     );
   }
 
-  // --- 致学超脑AI：打字态整条长按唤起语音（compact 中间槽 Listener 回调）---
-  /// 按下：键盘弹出时（用户正在打字/选词）禁用整条长按，让 TextField 正常
-  /// 处理点击、光标与 iOS 选词；仅键盘收起时记录坐标并启动 300ms 定时器。
-  /// 到期时若手指仍未离开，收起键盘并立即进入按住说话；未到期松手视为普通
-  /// 轻点，TextField 照常打字。
+  // --- 致学超脑AI：compact 中间槽 Listener 的原始指针回调（仅语音态生效）---
+  /// 输入模式优先：打字态（_voiceBarMode == false）完全不介入 PTT 手势，
+  /// 指针全部透传给 TextField；轻点由 TextField.onTap 自行 requestFocus。
+  /// 长按唤起语音只在用户主动切到「按住说话」模式后由 [_buildVoiceBar] 处理。
   void _handleComposerPttDown(PointerDownEvent event) {
-    // 致学超脑AI：用「键盘是否弹出」区分打字态与可长按态，彻底消除
-    // 打字态长按与 iOS 选词冲突。MediaQuery.viewInsetsOf 是项目既有用法
-    // （本文件 971/3979/5170 等处），只在 viewInsets 变化时重建，可编译；
-    // 回调里读 context 前先确认 mounted。
-    if (!mounted || MediaQuery.viewInsetsOf(context).bottom > 0) {
+    // 致学超脑AI：打字态直接返回，杜绝 down/unfocus 与 300ms 长按抢焦点。
+    // 键盘弹出时（用户正在打字/选词）也禁用整条长按，让 TextField 正常
+    // 处理点击、光标与 iOS 选词。读 context 前先确认 mounted。
+    if (!mounted ||
+        !_voiceBarMode ||
+        MediaQuery.viewInsetsOf(context).bottom > 0) {
       _pttLongPressTimer?.cancel();
       _pttLongPressTimer = null;
       _pttComposerDownPos = null;
@@ -6966,17 +6961,12 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     _pttLongPressTimer?.cancel();
     _pttComposerDownPos = event.position;
     _pttLongPressFired = false;
-    // 致学超脑AI：键盘收起态按下就先确保输入焦点与键盘都收起，让整段长按
-    // 判定期间都只可能是语音态；轻点在 up 回调里再主动恢复聚焦。
-    _focusNode.unfocus();
-    try {
-      SystemChannels.textInput.invokeMethod('TextInput.hide');
-    } catch (_) {
-      // 收起键盘失败不影响语音启动。
-    }
+    // 致学超脑AI：已移除原先 down 即 unfocus()/TextInput.hide() 的逻辑。
+    // 它会在抬手前就收起键盘；且位移超过 10px 会清空 _pttComposerDownPos，
+    // 使 up 里 wasPttCandidate 为 false 而跳过强制聚焦，键盘永久调不出。
     _pttLongPressTimer = Timer(const Duration(milliseconds: 300), () {
       _pttLongPressTimer = null;
-      if (!mounted || _pttComposerDownPos == null) return;
+      if (!mounted || _pttComposerDownPos == null || !_voiceBarMode) return;
       _pttLongPressFired = true;
       _focusNode.unfocus();
       try {
@@ -6988,9 +6978,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     });
   }
 
-  /// 移动：位移超过 10px（含上下）视为拖动光标/选区，取消长按定时器；
+  /// 移动：位移超过 10px（含上下）视为拖动，取消待触发的语音定时器；
   /// 若已进入语音态，则按原有逻辑用纵向位移更新上滑取消。
   void _handleComposerPttMove(PointerMoveEvent event) {
+    if (!mounted || !_voiceBarMode) return;
     final down = _pttComposerDownPos;
     if (down == null) return;
     if (_pttActive) {
@@ -7006,19 +6997,18 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     }
   }
 
-  /// 松手：已唤起语音则结束并提交；键盘收起态的轻点则主动恢复聚焦弹键盘。
+  /// 松手：已唤起语音则结束并提交；未触发语音时不干预 TextField 焦点。
   void _handleComposerPttUp(PointerUpEvent event) {
+    if (!mounted || !_voiceBarMode) return;
     _pttLongPressTimer?.cancel();
     _pttLongPressTimer = null;
     final wasPttCandidate = _pttComposerDownPos != null;
     _pttComposerDownPos = null;
     if (!_pttLongPressFired) {
-      // 致学超脑AI：只有「键盘收起态按下且未触发语音」才是被屏蔽了聚焦的轻点，
-      // 这里主动恢复聚焦弹出键盘；拖动已取消的 downPos 为空则不动。
-      if (wasPttCandidate && mounted) {
+      // 语音态的轻点才走强制聚焦；打字态的轻点由 TextField.onTap 负责，
+      // 这里绝不 unfocus/requestFocus，避免二次抢焦。
+      if (wasPttCandidate) {
         unawaited(_hideAttachmentPanels(restoreFallbackKeyboard: true));
-        // 致学超脑AI：轻点输入条属于显式用户意图，必须真正弹键盘并落光标；
-        // 走强制聚焦路径，避免被滚动/长按污染的 autofocus 开关与 _pendingFocus 门控拦截。
         _forceFocusComposer();
       }
       return;
@@ -7030,6 +7020,7 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
 
   /// 指针取消：清理定时器与坐标；已唤起语音则按取消处理（丢弃不发送）。
   void _handleComposerPttCancel(PointerCancelEvent event) {
+    if (!mounted || !_voiceBarMode) return;
     _pttLongPressTimer?.cancel();
     _pttLongPressTimer = null;
     _pttComposerDownPos = null;

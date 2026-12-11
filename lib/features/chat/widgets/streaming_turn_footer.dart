@@ -10,7 +10,6 @@ import 'package:conduit_core/services/settings_service.dart';
 import 'package:conduit_core/features/chat/providers/chat_providers.dart'
     show streamingContentProvider;
 import 'package:conduit_core/features/chat/providers/streaming_haptic_memory.dart';
-import 'package:conduit_core/features/chat/providers/queued_completion_provider.dart';
 import 'package:conduit_core/features/chat/views/chat_turn_render_state.dart';
 
 import '../../../shared/theme/theme_extensions.dart';
@@ -90,18 +89,11 @@ class _StreamingTurnFooterState extends ConsumerState<StreamingTurnFooter> {
 
   @override
   Widget build(BuildContext context) {
-    // Queued/offline/stalled completions keep `isStreaming: true` on the
-    // assistant row while the message body shows the retry banner. Suppress
-    // the timeline typing indicator in that case — the old in-message footer
-    // gated on `!hasQueuedCompletion` the same way.
-    final queuedCompletionAsync = ref.watch(
-      queuedCompletionInfoForMessageProvider(widget.message.id),
-    );
-    final hasQueuedCompletion =
-        queuedCompletionAsync.hasValue && queuedCompletionAsync.value != null;
-    final shouldShow =
-        !hasQueuedCompletion &&
-        shouldShowStreamingTurnFooter(message: widget.message);
+    // 致学超脑AI：queued/offline/stalled 虽然会在消息体显示 retry banner，
+    // 但 running 态依然要保留「圆形图标 + 正在思考 + 读秒 + 三点波浪」常驻。
+    // 旧逻辑用 !hasQueuedCompletion 把它整块抑制掉，网络一抖就变成空白，
+    // 用户误以为后端停了；这里改为叠加显示，不再让 queued 抑制 footer。
+    final shouldShow = shouldShowStreamingTurnFooter(message: widget.message);
     _syncRunningHaptic(shouldShow);
     final hasStreamedContent = ref.watch(
       streamingContentProvider.select(

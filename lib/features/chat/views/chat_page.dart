@@ -3394,6 +3394,10 @@ class _ChatPageState extends ConsumerState<ChatPage> {
           _timelineScrollMode == _ChatTimelineScrollMode.followingLatest,
       pinAutomatic: _shouldAutoFollowPinnedTurn,
       hideUntilSettled: hideForInitialPin,
+      // 致学超脑AI：viewport 自身的初始定位隐藏（_initialPositionResolved）
+      // 不受 chat_page 的 hideForInitialPin 约束，running 时强制显示整条
+      // transcript，确保 liveFooter 的「正在思考」从第一帧就可见。
+      forceVisible: timeline.hasRunningTurn || isStreaming,
       onPointerDown: () {
         // Ramp the ProMotion panel before the drag even clears touch slop;
         // waiting for drag-start leaves the fling's first stretch at 40 Hz.
@@ -5217,19 +5221,30 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       tintColor: tintColor,
       onPressed: () {
         _dismissComposerFocus();
-        // 致学超脑AI：无论当前路由为何，都先显式激活侧边栏「资料库」标签，
-        // 再跳转路由，保证资料库页展示且标签高亮（仅 go 不会刷新标签状态）。
+        // 致学超脑AI：无论「合并侧边栏标签页」开关状态如何，都强制切换到
+        // 资料库标签并让它显示在最前面（不能只在后台切换）。
         try {
-          // 致学超脑AI：走资料库 tab 的选中行为，强制面板回文件视图；
-          // 仅设标签不触发 onSelected，可能停留在无切换入口的终端控制台。
+          // 走资料库 tab 的选中行为，强制面板回文件视图；仅设标签不触发
+          // onSelected，可能停留在无切换入口的终端控制台。
           terminalSidebarTabBehavior.onSelected(ref);
           ref
               .read(sidebarActiveTabProvider.notifier)
               .set(SidebarTabId.terminal);
         } catch (_) {
-          // 标签状态暂不可用时仍保证下面的路由跳转。
+          // 标签状态暂不可用时仍保证下面的路由/抽屉动作。
         }
-        NavigationService.router.go(Routes.terminal);
+        if (ref.read(appSettingsProvider).slidingSidebarEnabled) {
+          // 合并模式：资料库是主面板目的地，go 后立刻把它显示在最前面；
+          // 同时关掉可能盖住它的抽屉浮层。
+          closeSidebarDrawerIfOverlay(context);
+          NavigationService.router.go(Routes.terminal);
+        } else {
+          // 非合并模式：资料库是抽屉内的标签页，主面板分支是空的；
+          // 必须显式打开抽屉，让用户真正看到资料库而不是空面板。
+          // 这里不 go(Routes.terminal)：该分支的 SidebarDestinationPage
+          // 会把路由弹回 /chat，打开抽屉并选中标签才是真正的前台切换。
+          SidebarDrawerControllerScope.maybeOf(context)?.open();
+        }
       },
     );
   }

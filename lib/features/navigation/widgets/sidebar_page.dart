@@ -1201,18 +1201,21 @@ class _SlidingSidebarBottomBar extends ConsumerWidget {
         onSelected(tabs[index].id);
       },
       action: AdaptiveFloatingBarAction(
-        label: createAction.label(l10n),
-        icon: createAction.icon,
+        // 致学超脑AI：抽屉底部不再是只有一个小圆点的悬浮按钮，改为
+        // 「💬+ 新建任务」圆角描边按钮；点击行为仍走原 createAction。
+        label: l10n.newTask,
+        icon: Icons.add_comment,
         sfSymbol: createAction.sfSymbol,
+        extended: true,
         onPressed: () => unawaited(createAction.run(context, ref)),
       ),
       itemWidth: _kSlidingSidebarBackendWidth,
       selectedItemColor: theme.buttonPrimary,
       unselectedItemColor: theme.textSecondary,
-      actionForegroundColor: PlatformUiCapabilities.isIOS
-          ? theme.textPrimary
-          : theme.buttonPrimaryText,
-      actionBackgroundColor: theme.buttonPrimary,
+      // 致学超脑AI：描边按钮用主色文字 + 主色描边 + 透明底，
+      // 与用户参考图里「圆角描边 + 💬+ 新建任务」一致。
+      actionForegroundColor: theme.buttonPrimary,
+      actionBackgroundColor: Colors.transparent,
       backgroundColor: theme.surfaceBackground,
       borderColor: theme.cardBorder,
       // As the header's search button, so the two bars match.

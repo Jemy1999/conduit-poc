@@ -21,6 +21,8 @@ enum TerminalBrowserFailure {
   upload,
   createFolder,
   openPort,
+  /// 致学超脑AI：把文件移动到其他目录失败。
+  move,
 }
 
 @immutable
@@ -140,17 +142,22 @@ class TerminalBrowserController with TerminalChangeNotifier {
   /// requested, whatever order they answer in.
   ///
   /// A [quiet] listing is one nobody asked for, such as a live update: it
-  /// shows no spinner and reports no failure.
-  Future<void> loadDirectory(
+  /// shows no spinner and reports no failure. [reportFailure] can silence a
+  /// failure that the caller is about to retry with a fallback directory.
+  ///
+  /// 致学超脑AI：返回 true 表示列表已成功发布，供首次加载在 cwd 不可列举时
+  /// 降级到根目录，避免误报「无法加载终端文件」。
+  Future<bool> loadDirectory(
     TerminalService service,
     TerminalServerInfo server, {
     required String path,
     required bool updateServerCwd,
     bool refresh = false,
     bool quiet = false,
+    bool reportFailure = true,
   }) async {
     final sessionScopeId = _gateway.sessionScopeId;
-    if (!_isCurrentContext(server, sessionScopeId)) return;
+    if (!_isCurrentContext(server, sessionScopeId)) return false;
     final normalizedPath = ensureTerminalDirectoryPath(path);
     final sequence = ++_loadSequence;
     final generation = refresh
@@ -172,10 +179,10 @@ class TerminalBrowserController with TerminalChangeNotifier {
         sessionScopeId: sessionScopeId,
       );
       if (!isCurrentLoad()) {
-        return;
+        return false;
       }
       if (_publishedPath == normalizedPath && sequence < _publishedSequence) {
-        return;
+        return true;
       }
       _publishedPath = normalizedPath;
       _publishedSequence = sequence;
@@ -200,10 +207,12 @@ class TerminalBrowserController with TerminalChangeNotifier {
               }),
         );
       }
+      return true;
     } catch (_) {
-      if (!quiet && isCurrentLoad()) {
+      if (reportFailure && !quiet && isCurrentLoad()) {
         _onFailure(TerminalBrowserFailure.loadFiles);
       }
+      return false;
     } finally {
       // Loading ends with the newest request that showed it, not with
       // whichever answers last.
@@ -482,6 +491,30 @@ class TerminalBrowserController with TerminalChangeNotifier {
             directoryResult: entry.isDirectory,
           ),
         ),
+        sessionScopeId: operationContext.sessionScopeId,
+      ),
+    );
+  }
+
+  /// 致学超脑AI：把 [entry] 移动到 [destinationDirectory] 目录，保留原文件名。
+  /// 服务端 /files/move 已支持（renameEntry 也走同一接口），移动后刷新列表。
+  Future<void> moveEntryTo(
+    TerminalBrowserOperationContext operationContext,
+    TerminalFileEntry entry,
+    String destinationDirectory,
+  ) async {
+    final destination = joinTerminalPath(
+      destinationDirectory,
+      entry.name.trim(),
+      directoryResult: entry.isDirectory,
+    );
+    await _runMutation(
+      operationContext,
+      failure: TerminalBrowserFailure.move,
+      mutate: () => operationContext.service.moveEntry(
+        operationContext.server,
+        _pathWithoutTrailingSlash(entry.path),
+        _pathWithoutTrailingSlash(destination),
         sessionScopeId: operationContext.sessionScopeId,
       ),
     );

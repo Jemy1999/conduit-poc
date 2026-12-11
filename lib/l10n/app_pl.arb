@@ -1092,6 +1092,7 @@
     "description": "Label for entering a folder's name."
   },
   "newChat": "Nowy czat",
+  "newTask": "Nowe zadanie",
   "@newChat": {
     "description": "Action to start a new chat."
   },

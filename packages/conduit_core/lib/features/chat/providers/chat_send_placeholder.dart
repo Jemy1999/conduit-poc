@@ -529,14 +529,14 @@ Future<void> durableSend(
   onAssistantPlaceholderCreated?.call(sendHandle);
 
   // 致学超脑AI：此刻占位已进 timeline，“正在思考”立即显示，才等待上面
-  // 触发的后端准备。prepareChatTurnBackend 抛出的
-  // ChatBackendNotReadyException 会被调用方的特化 catch 直接返回，不会
-  // 走通用的 recoverFailedChatSend，因此这里就地回滚占位并撤销 beginSend
-  // 登记的 Stop，避免失败发送把占位永远挂在 isStreaming: true。
+  // 触发的后端准备。到这里 DB / outbox 一行都还没写，两行都是纯乐观 UI；
+  // prepareChatTurnBackend 抛错时调用方的特化 catch 只弹提示就返回，
+  // 若只把占位标 fail，用户消息就会“假装发送成功”留在界面上却从未入队。
+  // 因此这里就地撤掉用户消息 + 占位两行，并撤销 beginSend 登记的 Stop。
   try {
     await finishBackendPreparation();
-  } catch (e) {
-    recoverFailedChatSend(ref, e, sendHandle);
+  } catch (_) {
+    discardUncommittedChatSend(ref, sendHandle);
     admissionApi?.endSend(assistantMessageId);
     rethrow;
   }

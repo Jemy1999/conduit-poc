@@ -42,6 +42,28 @@ class FileTypeUtils {
   /// Video file extensions (lowercase, with leading dot).
   static const Set<String> _videoExtensions = {'.mp4', '.avi', '.mov', '.mkv'};
 
+  /// 致学超脑AI：资料库彩色文件图标分类（均为小写、带前导点）。
+  static const Set<String> pdfExtensions = {'.pdf'};
+  static const Set<String> wordExtensions = {'.doc', '.docx', '.odt', '.rtf'};
+  static const Set<String> excelExtensions = {
+    '.xls',
+    '.xlsx',
+    '.csv',
+    '.ods',
+  };
+  static const Set<String> slideExtensions = {'.ppt', '.pptx', '.odp'};
+  static const Set<String> htmlExtensions = {'.html', '.htm', '.xhtml'};
+  static const Set<String> markdownExtensions = {'.md', '.markdown', '.mdx'};
+  static const Set<String> textExtensions = {'.txt', '.text', '.log', '.json', '.xml', '.yaml', '.yml'};
+  static const Set<String> archiveExtensions = {
+    '.zip',
+    '.rar',
+    '.7z',
+    '.tar',
+    '.gz',
+    '.tgz',
+  };
+
   /// Whether the extension represents an audio file.
   ///
   /// The [extension] should be lowercase with a leading dot (e.g. `.mp3`).
@@ -61,7 +83,40 @@ class FileTypeUtils {
   ///
   /// Uses Cupertino icons on iOS and Material icons on other platforms.
   /// The [extension] should be lowercase with a leading dot.
+  ///
+  /// 致学超脑AI：扩展名覆盖 PDF/Word/Excel/PPT/HTML/MD 等资料库常见类型，
+  /// 让不同文件在列表里一眼可辨。
   static IconData iconForExtension(String extension) {
+    if (pdfExtensions.contains(extension)) {
+      return Platform.isIOS ? CupertinoIcons.doc : Icons.picture_as_pdf_rounded;
+    }
+    if (wordExtensions.contains(extension)) {
+      return Platform.isIOS
+          ? CupertinoIcons.doc_text_fill
+          : Icons.description_rounded;
+    }
+    if (excelExtensions.contains(extension)) {
+      return Platform.isIOS ? CupertinoIcons.table_fill : Icons.table_chart_rounded;
+    }
+    if (slideExtensions.contains(extension)) {
+      return Platform.isIOS
+          ? CupertinoIcons.rectangle_on_rectangle_angled
+          : Icons.slideshow_rounded;
+    }
+    if (htmlExtensions.contains(extension)) {
+      return Platform.isIOS ? CupertinoIcons.globe : Icons.html_rounded;
+    }
+    if (markdownExtensions.contains(extension) ||
+        textExtensions.contains(extension)) {
+      return Platform.isIOS
+          ? CupertinoIcons.doc_text
+          : Icons.article_outlined;
+    }
+    if (archiveExtensions.contains(extension)) {
+      return Platform.isIOS
+          ? CupertinoIcons.archivebox_fill
+          : Icons.folder_zip_rounded;
+    }
     if (isAudio(extension)) {
       return Platform.isIOS
           ? CupertinoIcons.waveform
@@ -82,11 +137,20 @@ class FileTypeUtils {
 
   /// Returns a color representing the file type category.
   ///
-  /// Audio files are orange, image files are blue, and other files
-  /// fall back to [fallback].
+  /// 致学超脑AI：PDF 红、Word 蓝、Excel 绿、图片青、HTML 橙、MD 紫……
+  /// 与 WorkBuddy「我的资料」的彩色文件图标一致；未知类型用 [fallback]。
   static Color colorForExtension(String extension, {required Color fallback}) {
+    if (pdfExtensions.contains(extension)) return Colors.red;
+    if (wordExtensions.contains(extension)) return Colors.blue;
+    if (excelExtensions.contains(extension)) return Colors.green;
+    if (slideExtensions.contains(extension)) return Colors.deepOrange;
+    if (htmlExtensions.contains(extension)) return Colors.orange;
+    if (markdownExtensions.contains(extension)) return Colors.indigo;
+    if (textExtensions.contains(extension)) return Colors.blueGrey;
+    if (archiveExtensions.contains(extension)) return Colors.brown;
     if (isAudio(extension)) return Colors.orange;
-    if (isImage(extension)) return Colors.blue;
+    if (isImage(extension)) return Colors.teal;
+    if (isVideo(extension)) return Colors.pink;
     return fallback;
   }
 

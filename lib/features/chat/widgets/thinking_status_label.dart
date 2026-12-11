@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 import 'package:conduit/shared/widgets/platform_ui/vocabulary.dart';
@@ -6,14 +7,17 @@ import 'package:conduit/shared/widgets/platform_ui/vocabulary.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../shared/theme/theme_extensions.dart';
 
-/// "Thinking…" while a reply has not produced anything yet, with the time
-/// waited so far once it passes a second.
+/// "Thinking…" while a reply is running, with the time waited so far once it
+/// passes a second.
 ///
 /// A soft highlight sweeps across the label in a few discrete steps and then
-/// rests, so the wait reads as alive without asking for display-rate frames.
-/// The sweep pauses while the app is in the background or the route is
-/// hidden, and Reduce Motion leaves the label still. The elapsed time ticks
-/// once a second in tabular figures so its width never jitters.
+/// rests. Three dots after the label run a phase-shifted sine wave — each
+/// dot scales between 0.6x and 1.4x and fades between 0.4 and 1.0, offset by
+/// 200 ms from its neighbour — so the wait reads as alive without asking for
+/// display-rate frames. The animation pauses while the app is in the
+/// background or the route is hidden, and Reduce Motion leaves the dots
+/// still at their rest size. The elapsed time ticks once a second in tabular
+/// figures so its width never jitters.
 class ThinkingStatusLabel extends StatefulWidget {
   const ThinkingStatusLabel({
     super.key,
@@ -25,8 +29,8 @@ class ThinkingStatusLabel extends StatefulWidget {
   /// When the reply was requested; the elapsed time counts from here.
   final DateTime startedAt;
 
-  /// Whether the highlight sweeps. False leaves the label still (Reduce
-  /// Motion); the elapsed time keeps counting either way.
+  /// Whether the highlight sweeps and the three dots wave. False leaves both
+  /// still (Reduce Motion); the elapsed time keeps counting either way.
   final bool animate;
 
   /// Overrides the label's text style. Defaults to the reasoning header's
@@ -44,8 +48,17 @@ class ThinkingStatusLabel extends StatefulWidget {
   static const Duration sweepDuration = Duration(milliseconds: 1350);
   static const Duration restDuration = Duration(milliseconds: 1450);
 
-  /// 致学超脑AI：「正在思考」后追加的呼吸点，明暗交替给出持续活动反馈。
-  static const Duration dotBreathInterval = Duration(milliseconds: 600);
+  /// 致学超脑AI：三点波浪动画。一个完整正弦周期 [waveSteps] 帧、每帧
+  /// [waveTick]，合计 1200 ms；相邻点错开 [wavePhaseOffset] 帧 = 200 ms。
+  static const int waveSteps = 30;
+  static const Duration waveTick = Duration(milliseconds: 40);
+  static const int wavePhaseOffset = 5;
+  static const int waveDotCount = 3;
+
+  /// 波浪缩放与透明度的范围（scale 0.6↔1.4，alpha 0.4↔1.0）。
+  static const double waveScaleAmplitude = 0.4;
+  static const double waveMinAlpha = 0.4;
+  static const double waveRestAlpha = 0.7;
 
   @override
   State<ThinkingStatusLabel> createState() => _ThinkingStatusLabelState();
@@ -55,12 +68,16 @@ class _ThinkingStatusLabelState extends State<ThinkingStatusLabel>
     with WidgetsBindingObserver {
   Timer? _sweepTimer;
   Timer? _clockTimer;
-  Timer? _dotTimer;
+  Timer? _waveTimer;
 
   /// -1 while resting; 0..[ThinkingStatusLabel.sweepSteps] - 1 mid-sweep.
   final ValueNotifier<int> _sweepStep = ValueNotifier<int>(-1);
   final ValueNotifier<int> _elapsedSeconds = ValueNotifier<int>(0);
-  final ValueNotifier<bool> _dotLit = ValueNotifier<bool>(true);
+
+  /// -1 while stopped (Reduce Motion / hidden route): dots rest at scale 1.0
+  /// and [ThinkingStatusLabel.waveRestAlpha]. Otherwise
+  /// 0..[ThinkingStatusLabel.waveSteps] - 1.
+  final ValueNotifier<int> _waveStep = ValueNotifier<int>(-1);
 
   bool _tickerModeEnabled = true;
   bool _appForeground = true;
@@ -108,7 +125,7 @@ class _ThinkingStatusLabelState extends State<ThinkingStatusLabel>
       _clockTimer?.cancel();
       _clockTimer = null;
       _stopSweep();
-      _stopDotBreath();
+      _stopWave();
       return;
     }
     _clockTimer ??= Timer.periodic(
@@ -117,24 +134,26 @@ class _ThinkingStatusLabelState extends State<ThinkingStatusLabel>
     );
     if (widget.animate) {
       if (_sweepTimer == null) _scheduleSweep(ThinkingStatusLabel.restDuration);
-      _dotTimer ??= Timer.periodic(
-        ThinkingStatusLabel.dotBreathInterval,
-        (_) {
-          if (!mounted) return;
-          _dotLit.value = !_dotLit.value;
-        },
-      );
+      if (_waveStep.value < 0) _waveStep.value = 0;
+      _waveTimer ??= Timer.periodic(ThinkingStatusLabel.waveTick, (_) {
+        if (!mounted) return;
+        final next = _waveStep.value + 1;
+        _waveStep.value =
+            next >= ThinkingStatusLabel.waveSteps
+                ? 0
+                : next;
+      });
     } else {
       _stopSweep();
-      _stopDotBreath();
+      _stopWave();
     }
   }
 
-  /// 致学超脑AI：Reduce Motion / 后台时点保持常亮，不留下半透明的静止点。
-  void _stopDotBreath() {
-    _dotTimer?.cancel();
-    _dotTimer = null;
-    _dotLit.value = true;
+  /// 致学超脑AI：Reduce Motion / 后台时三点静止且清晰可见，不留下闪烁残影。
+  void _stopWave() {
+    _waveTimer?.cancel();
+    _waveTimer = null;
+    _waveStep.value = -1;
   }
 
   void _stopSweep() {
@@ -178,10 +197,10 @@ class _ThinkingStatusLabelState extends State<ThinkingStatusLabel>
     WidgetsBinding.instance.removeObserver(this);
     _sweepTimer?.cancel();
     _clockTimer?.cancel();
-    _dotTimer?.cancel();
+    _waveTimer?.cancel();
     _sweepStep.dispose();
     _elapsedSeconds.dispose();
-    _dotLit.dispose();
+    _waveStep.dispose();
     super.dispose();
   }
 
@@ -200,6 +219,8 @@ class _ThinkingStatusLabelState extends State<ThinkingStatusLabel>
     // status. The sweep briefly lifts the label to primary.
     final restColor = theme.textSecondary;
     final labelStyle = baseStyle.copyWith(color: restColor);
+    // 三点波浪按字号缩放模拟 scale 0.6↔1.4，基准取标签自身字号。
+    final baseFontSize = baseStyle.fontSize ?? 14.0;
     final elapsedStyle = baseStyle.copyWith(
       color: theme.textSecondary,
       fontFeatures: const [FontFeature.tabularFigures()],
@@ -247,24 +268,54 @@ class _ThinkingStatusLabelState extends State<ThinkingStatusLabel>
                 ),
               ),
             ),
-            // 致学超脑AI：label 后追加呼吸点，running 全程给出持续活动反馈。
-            ValueListenableBuilder<bool>(
-              valueListenable: _dotLit,
-              builder: (context, lit, _) {
-                return AnimatedOpacity(
-                  opacity: lit ? 1 : 0.2,
-                  duration: context.motionDuration(
-                    const Duration(milliseconds: 260),
-                  ),
-                  curve: Curves.easeInOut,
-                  child: Padding(
-                    padding: const EdgeInsetsDirectional.only(start: 3),
-                    child: Text(
-                      '.',
-                      style: labelStyle,
-                      strutStyle: strut,
-                      maxLines: 1,
+            // 致学超脑AI：三点波浪式变大变小循环。每个点按相位错开
+            // wavePhaseOffset 帧（200 ms），scale 0.6↔1.4、alpha 0.4↔1.0；
+            // stopped（Reduce Motion / 后台 / offstage）时三点静止在
+            // scale 1.0、waveRestAlpha，文字与读秒不受影响。
+            ValueListenableBuilder<int>(
+              valueListenable: _waveStep,
+              builder: (context, step, _) {
+                final spans = <InlineSpan>[];
+                for (var dot = 0;
+                    dot < ThinkingStatusLabel.waveDotCount;
+                    dot++) {
+                  final wave =
+                      step < 0
+                          ? 0.0
+                          : math.sin(
+                            2 *
+                            math.pi *
+                            ((step +
+                                    dot *
+                                        ThinkingStatusLabel
+                                            .wavePhaseOffset) %
+                                ThinkingStatusLabel.waveSteps) /
+                                ThinkingStatusLabel.waveSteps,
+                          );
+                  final scale =
+                      1 + ThinkingStatusLabel.waveScaleAmplitude * wave;
+                  final alpha =
+                      step < 0
+                          ? ThinkingStatusLabel.waveRestAlpha
+                          : ThinkingStatusLabel.waveMinAlpha +
+                              (1 - ThinkingStatusLabel.waveMinAlpha) *
+                                  ((wave + 1) / 2);
+                  spans.add(
+                    TextSpan(
+                      text: '.',
+                      style: labelStyle.copyWith(
+                        fontSize: baseFontSize * scale,
+                        color: restColor.withValues(alpha: alpha),
+                      ),
                     ),
+                  );
+                }
+                return Padding(
+                  padding: const EdgeInsetsDirectional.only(start: 3),
+                  child: Text.rich(
+                    TextSpan(children: spans),
+                    strutStyle: strut,
+                    maxLines: 1,
                   ),
                 );
               },

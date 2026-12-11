@@ -194,6 +194,8 @@ class _TerminalTabState extends ConsumerState<TerminalTab>
       TerminalBrowserFailure.upload => l10n.terminalUploadFailed,
       TerminalBrowserFailure.createFolder => l10n.terminalFolderCreateFailed,
       TerminalBrowserFailure.openPort => l10n.errorMessage,
+      // 致学超脑AI：资料库文件移动到其他目录失败。
+      TerminalBrowserFailure.move => l10n.failedToMoveFolder,
     };
     _showSnackBar(message);
   }

@@ -104,22 +104,44 @@ final class TerminalContextController with TerminalChangeNotifier {
       _setTerminalSupported(features.terminal);
       _browserController.setFeatures(selectedServer, sessionScopeId, features);
 
-      final cwd = await service.getCwd(
-        selectedServer,
-        sessionScopeId: sessionScopeId,
-      );
+      // 致学超脑AI：cwd 探测失败不应直接报「无法加载终端文件」，降级到
+      // 根目录继续列举，让资料库尽量可用。
+      String cwd;
+      try {
+        cwd = await service.getCwd(
+          selectedServer,
+          sessionScopeId: sessionScopeId,
+        ) ?? '/';
+      } catch (_) {
+        cwd = '/';
+      }
       if (!_isCurrentSync(syncGeneration, selectedServer, sessionScopeId)) {
         return;
       }
-      final initialPath = ensureTerminalDirectoryPath(cwd ?? '/');
+      final initialPath = ensureTerminalDirectoryPath(cwd);
       _gateway.setCurrentPath(initialPath);
 
-      await _browserController.loadDirectory(
+      // 致学超脑AI：服务端返回的 cwd（例如 /home/{用户ID}）有时在文件 API
+      // 里不可列举，先静默尝试；失败则降级到根目录再报错误，避免误导用户。
+      var listed = await _browserController.loadDirectory(
         service,
         selectedServer,
         path: initialPath,
         updateServerCwd: false,
+        reportFailure: false,
       );
+      if (!_isCurrentSync(syncGeneration, selectedServer, sessionScopeId)) {
+        return;
+      }
+      if (!listed && initialPath != '/') {
+        _gateway.setCurrentPath('/');
+        listed = await _browserController.loadDirectory(
+          service,
+          selectedServer,
+          path: '/',
+          updateServerCwd: false,
+        );
+      }
       if (!_isCurrentSync(syncGeneration, selectedServer, sessionScopeId)) {
         return;
       }
