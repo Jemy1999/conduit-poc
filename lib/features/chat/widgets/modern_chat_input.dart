@@ -6808,8 +6808,12 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
 
   void _handleTranscribingChanged() {
     final value = _transcribingListenable?.value ?? false;
-    if (!mounted || value == _isTranscribing) return;
-    setState(() => _isTranscribing = value);
+    if (!mounted) return;
+    if (value != _isTranscribing) {
+      setState(() => _isTranscribing = value);
+    }
+    // PTT 面板在根 Overlay 上，setState 不会重建它，识别阶段要显式刷新。
+    if (_pttActive) _refreshPttOverlay();
   }
 
   Future<void> _stopVoiceListening({
@@ -7050,6 +7054,12 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       // VAD 停顿 / 本机 final / 静音超时 / done 等所有提前自动 stop，
       // 按住期间只累积全文，唯一提交点是 _endPtt 的松手。
       service.setHoldUntilManualStopForNextListen(true);
+      // 致学超脑AI：PTT 也要跟随 service.transcribing。松手后云端识别期间，
+      // 面板从「正在聆听」波形切换为动态「正在识别」指示；OverlayEntry 不在
+      // 本 State 的 widget 树里，_handleTranscribingChanged 会显式刷新它。
+      _transcribingListenable?.removeListener(_handleTranscribingChanged);
+      _transcribingListenable = service.transcribing
+        ..addListener(_handleTranscribingChanged);
       final stream = await service.beginListening();
       _pttTextSub?.cancel();
       _pttTextSub = stream.listen((chunk) {
@@ -7074,6 +7084,8 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       // 致学超脑AI：启动失败也要清掉「按住说话」请求，避免污染下一次录音。
       // 注意 service 是 try 内局部变量，此处须用 getter 重新取。
       _voiceInputService.setHoldUntilManualStopForNextListen(false);
+      _transcribingListenable?.removeListener(_handleTranscribingChanged);
+      _transcribingListenable = null;
       _finishPtt(cancel: true);
       _showVoiceUnavailable('语音输入启动失败');
     }
@@ -7099,14 +7111,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       try {
         await service.stopListening();
       } catch (_) {}
-      // 任务A：stopListening 后云端 STT 还会回传一次「截至当前的完整结果」。
-      // 不再等 onDone——_finishPtt 里的 cancel() 会立刻触发 onDone，导致
-      // completer 提前完成、拿到的只是中间 partial 甚至空文本。textStream
-      // 每次发来的都是截至当前的完整文本（见 _startPtt 的订阅），所以给一个
-      // 短窗口让最终结果落地即可，之后直接以 _pttText 的最新完整值为准。
-      // 致学超脑AI：用户反馈松手后等待过久，450ms 缩短到 180ms。不能缩到 0，
-      // 否则云端最终结果来不及落地，会截断成「只显示最后二十来字」。
-      await Future<void>.delayed(const Duration(milliseconds: 180));
+      // 致学超脑AI：不再用固定 180ms 猜云端结果何时落地。stopListening 内部
+      // 已 await 整段音频的 transcribe；这里以 transcribing 真正归零为完成
+      // 信号，并让广播流最后一个 onData 写进 _pttText 之后再发送。
+      await _awaitPttTranscription(service);
     }
     // 任务A：必须在 _finishPtt（内部会 cancel 订阅）之前取出最终文本。
     final raw = _pttText.toString();
@@ -7117,6 +7125,34 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     _controller.text = raw.trim();
     _focusNode.unfocus();
     unawaited(_sendPttTranscript());
+  }
+
+  /// 松手后等云端识别真正结束，再让 [_pttText] 拿到最终结果。
+  ///
+  /// [stopListening] 内部已 await 转写任务，回到这里时 transcribing 通常
+  /// 已归零；仍监听它的 true→false，以覆盖 stop 与转写不再同步的场景。
+  /// 4 秒超时兜底，避免网络异常时永远等不到完成事件。最后让出一个事件
+  /// 队列 tick，使广播流挂起的最后一次 onData 执行完再取文本。
+  Future<void> _awaitPttTranscription(VoiceInputService service) async {
+    final notifier = service.transcribing;
+    final finished = Completer<void>();
+    void onChange() {
+      if (!notifier.value && !finished.isCompleted) finished.complete();
+    }
+
+    notifier.addListener(onChange);
+    final guard = Timer(const Duration(seconds: 4), () {
+      if (!finished.isCompleted) finished.complete();
+    });
+    try {
+      if (notifier.value) {
+        await finished.future;
+      }
+      await Future<void>.delayed(Duration.zero);
+    } finally {
+      guard.cancel();
+      notifier.removeListener(onChange);
+    }
   }
 
   /// 清理 PTT 状态与面板。
@@ -7155,6 +7191,7 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       builder: (context) => PressToTalkOverlay(
         canceling: _pttCanceling,
         amplitude: _pttAmplitude,
+        transcribing: _isTranscribing,
         stateLabel: _pttCanceling ? '松开取消' : '正在聆听...',
       ),
     );

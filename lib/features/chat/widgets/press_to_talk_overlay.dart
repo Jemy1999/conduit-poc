@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
+import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 
 /// 致学超脑AI · 全局长按语音面板（问题2）。
 ///
@@ -13,11 +14,15 @@ class PressToTalkOverlay extends StatefulWidget {
     required this.canceling,
     required this.amplitude,
     required this.stateLabel,
+    this.transcribing = false,
   });
 
   final bool canceling;
   final double amplitude;
   final String stateLabel;
+
+  /// 松手后云端正在识别整段录音：波形换成花瓣 spinner + 跳动三点。
+  final bool transcribing;
 
   @override
   State<PressToTalkOverlay> createState() => _PressToTalkOverlayState();
@@ -47,6 +52,9 @@ class _PressToTalkOverlayState extends State<PressToTalkOverlay>
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     // 深蓝底上用白字保证对比度（原青绿底用的深绿字在蓝色上不可读）。
     const Color textColor = Color(0xFFFFFFFF);
+    // 致学超脑AI：松手后云端识别期间不显示静态「聆听」波形，切换为
+    // 花瓣 spinner + 相位错开的跳动三点，明确告诉用户录音已发出、在识别。
+    final recognizing = widget.transcribing && !widget.canceling;
 
     // 只挡住底部渐变区域，上半屏保持可点击（上滑取消手势仍由 composer 处理）。
     return Align(
@@ -166,40 +174,79 @@ class _PressToTalkOverlayState extends State<PressToTalkOverlay>
                           ),
                         ),
                         const SizedBox(height: 20),
-                        SizedBox(
-                          height: 52,
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: List<Widget>.generate(15, (i) {
-                              // 中间高、两侧低的包络，叠加正弦波形成声波。
-                              final envelope =
-                                  0.35 +
-                                  0.65 *
-                                      math.sin((i + 1) / 16 * math.pi).abs();
-                              final wave =
-                                  8 +
-                                  (math.sin(phase + i * 0.55) * 0.5 + 0.5) *
-                                      34 *
-                                      level *
-                                      envelope;
-                              return Container(
-                                width: 4,
-                                height: wave.clamp(8.0, 52.0),
-                                margin: const EdgeInsets.symmetric(
-                                  horizontal: 3,
+                        if (recognizing)
+                          SizedBox(
+                            height: 52,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: <Widget>[
+                                const AdaptiveProgressIndicator.activity(
+                                  radius: 11,
+                                  color: textColor,
                                 ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFFFFFFF),
-                                  borderRadius: BorderRadius.circular(2),
-                                ),
-                              );
-                            }),
+                                const SizedBox(width: 14),
+                                ...List<Widget>.generate(3, (i) {
+                                  final dotWave =
+                                      math.sin(
+                                        phase + i * (math.pi * 2 / 3),
+                                      ) *
+                                          0.5 +
+                                      0.5;
+                                  return Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                    ),
+                                    child: Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: BoxDecoration(
+                                        color: textColor.withValues(
+                                          alpha: 0.25 + 0.75 * dotWave,
+                                        ),
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  );
+                                }),
+                              ],
+                            ),
+                          )
+                        else
+                          SizedBox(
+                            height: 52,
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: List<Widget>.generate(15, (i) {
+                                // 中间高、两侧低的包络，叠加正弦波形成声波。
+                                final envelope =
+                                    0.35 +
+                                    0.65 *
+                                        math.sin((i + 1) / 16 * math.pi).abs();
+                                final wave =
+                                    8 +
+                                    (math.sin(phase + i * 0.55) * 0.5 + 0.5) *
+                                        34 *
+                                        level *
+                                        envelope;
+                                return Container(
+                                  width: 4,
+                                  height: wave.clamp(8.0, 52.0),
+                                  margin: const EdgeInsets.symmetric(
+                                    horizontal: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFFFFFF),
+                                    borderRadius: BorderRadius.circular(2),
+                                  ),
+                                );
+                              }),
+                            ),
                           ),
-                        ),
                         const SizedBox(height: 12),
                         Text(
-                          widget.stateLabel,
+                          recognizing ? '正在识别...' : widget.stateLabel,
                           style: TextStyle(
                             color: textColor,
                             fontSize: 15,

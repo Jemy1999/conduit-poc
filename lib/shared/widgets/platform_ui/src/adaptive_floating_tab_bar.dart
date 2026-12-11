@@ -266,7 +266,7 @@ class AdaptiveFloatingTabBar extends StatelessWidget {
           children: [
             if (tabs.length >= 2) _buildPill(context),
             const Spacer(),
-            _buildAction(),
+            _buildAction(context),
           ],
         ),
       ),
@@ -377,7 +377,7 @@ class AdaptiveFloatingTabBar extends StatelessWidget {
     );
   }
 
-  Widget _buildAction() {
+  Widget _buildAction(BuildContext context) {
     if (action.extended) {
       return buildExtendedAction(context, height: controlExtent);
     }

@@ -1287,9 +1287,12 @@ class VoiceInputService implements VoiceModeInput {
       endSpeechPadFrames: _vadEndSpeechPadFrames,
       positiveSpeechThreshold: _vadPositiveSpeechThreshold,
       negativeSpeechThreshold: _vadNegativeSpeechThreshold,
-      // 致学超脑AI：PTT「按住说话」全程不结算；说话停顿不向 onSpeechEnd
-      // 吐片段，整段语音留到用户松手 stop 时一次性交给云端 STT。
-      submitUserSpeechOnPause: !_holdUntilManualStopForCurrentListen,
+      // 致学超脑AI：vad 0.0.8 中该参数只约束显式 pauseListening() 的
+      // forceEndSpeech，PTT 链路从不调用 pause；取反会关掉每次静音停顿
+      // 吐出的 onSpeechEnd 片段，只剩 stop 时最后一段，长语音因此丢字。
+      // 恒为 true：每段停顿照常吐片段，累积到 _vadPendingSamples，
+      // 松手后由 _stopActiveListening 一次性提交完整音频。
+      submitUserSpeechOnPause: true,
       audioStream: audioStream,
     );
   }

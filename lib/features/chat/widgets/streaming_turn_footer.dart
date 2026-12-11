@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 
 import 'package:conduit_core/models/chat_message.dart';
 
@@ -150,6 +151,20 @@ class _StreamingTurnFooterState extends ConsumerState<StreamingTurnFooter> {
                               animate: !_disableAnimations,
                             ),
                           ),
+                          // 致学超脑AI：原有的 ConduitStreamingOrbit 本来就在转
+                          // （5 节点 / 400ms 一拍），保留它；这里再于「正在思考」
+                          // 文字前加一枚花瓣状 spinner（seam：iOS 为
+                          // CupertinoActivityIndicator，Android 同为花瓣动画），
+                          // 持续转动，让 running 状态一眼可见。Reduce Motion
+                          // 时用 activity 构造仍会转，故直接省掉该枚图标。
+                          if (!_disableAnimations)
+                            Padding(
+                              padding: const EdgeInsetsDirectional.only(start: 2),
+                              child: AdaptiveProgressIndicator.activity(
+                                radius: 9,
+                                color: context.conduitTheme.loadingIndicator,
+                              ),
+                            ),
                           // 致学超脑AI：转圈与「正在思考」在 running 全程常驻，
                           // 中间正文、工具状态或文件出现都不收起，避免用户误以为
                           // 后端已停止响应。

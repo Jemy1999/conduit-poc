@@ -13,8 +13,9 @@ import '../../../shared/theme/theme_extensions.dart';
 /// A soft highlight sweeps across the label in a few discrete steps and then
 /// rests. Three dots after the label run a phase-shifted sine wave — each
 /// dot scales between 0.6x and 1.4x and fades between 0.4 and 1.0, offset by
-/// 200 ms from its neighbour — so the wait reads as alive without asking for
-/// display-rate frames. The animation pauses while the app is in the
+/// 200 ms from its neighbour, and each dot's colour slides between the
+/// secondary text colour and the theme's loading accent — so the wait reads
+/// as alive without asking for display-rate frames. The animation pauses while the app is in the
 /// background or the route is hidden, and Reduce Motion leaves the dots
 /// still at their rest size. The elapsed time ticks once a second in tabular
 /// figures so its width never jitters.
@@ -294,18 +295,30 @@ class _ThinkingStatusLabelState extends State<ThinkingStatusLabel>
                           );
                   final scale =
                       1 + ThinkingStatusLabel.waveScaleAmplitude * wave;
+                  final waveLevel = (wave + 1) / 2;
                   final alpha =
                       step < 0
                           ? ThinkingStatusLabel.waveRestAlpha
                           : ThinkingStatusLabel.waveMinAlpha +
                               (1 - ThinkingStatusLabel.waveMinAlpha) *
-                                  ((wave + 1) / 2);
+                                  waveLevel;
+                  // 致学超脑AI：颜色在次级文字色与主题强调色之间连续过渡，
+                  // 叠加原有 alpha 波浪，三点不再只是明暗变化，「在跑」更明显。
+                  final dotColor =
+                      step < 0
+                          ? restColor
+                          : Color.lerp(
+                                restColor,
+                                theme.loadingIndicator,
+                                waveLevel,
+                              ) ??
+                              restColor;
                   spans.add(
                     TextSpan(
                       text: '.',
                       style: labelStyle.copyWith(
                         fontSize: baseFontSize * scale,
-                        color: restColor.withValues(alpha: alpha),
+                        color: dotColor.withValues(alpha: alpha),
                       ),
                     ),
                   );
