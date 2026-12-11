@@ -1013,7 +1013,7 @@ private enum NativeSttAvailability {
   }
 }
 
-private enum NativeSttText {
+enum NativeSttText {
   static func merge(_ committed: String, _ next: String) -> String {
     let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return committed }
@@ -1021,6 +1021,30 @@ private enum NativeSttText {
     if committed == trimmed || committed.hasSuffix(trimmed) { return committed }
     if trimmed.hasPrefix(committed) { return trimmed }
     return "\(committed) \(trimmed)".trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+}
+
+/// Cumulative transcript for a single SFSpeech listen. SFSpeech restarts its
+/// recognition task after every final result, and each new task's
+/// `formattedString` starts from scratch. This keeps the full text emitted to
+/// Dart across those restarts: partials are previewed against the last
+/// committed baseline, while finals and silence-timeout commits advance it.
+struct NativeSttAccumulatedText {
+  private(set) var committed = ""
+
+  mutating func reset() {
+    committed = ""
+  }
+
+  /// Cumulative text for a result, without moving the commit point. Repeated
+  /// partials of the same utterance therefore never duplicate text.
+  func merged(with formatted: String) -> String {
+    NativeSttText.merge(committed, formatted)
+  }
+
+  /// Advances the baseline to an already-emitted cumulative text.
+  mutating func commit(_ text: String) {
+    committed = text.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 }
 
@@ -2622,7 +2646,11 @@ private final class SFSpeechNativeSttSession: NativeSttSession {
   private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
   private var recognitionTask: SFSpeechRecognitionTask?
   private var finalizationWorkItem: DispatchWorkItem?
+  // committedFormattedText tracks the current recognition task only (used by
+  // uncommittedText). accumulatedText is the full transcript across task
+  // restarts and is the text emitted to Dart when accumulateResults is true.
   private var committedFormattedText = ""
+  private var accumulatedText = NativeSttAccumulatedText()
   private var pendingFinalText = ""
   private var pendingFormattedText = ""
   private var didNotifyFinished = false
@@ -2691,6 +2719,8 @@ private final class SFSpeechNativeSttSession: NativeSttSession {
     try withActiveResourceMutation {
       syncOnStateQueue {
         self.recognizer = recognizer
+        // A new listen always starts with an empty cumulative transcript.
+        self.accumulatedText.reset()
       }
     }
     try await Self.requestMicrophonePermission()
@@ -2822,8 +2852,13 @@ private final class SFSpeechNativeSttSession: NativeSttSession {
     let segmentText = uncommittedText(from: formattedText)
     guard !segmentText.isEmpty else { return }
 
+    // With accumulateResults, Dart expects a growing full transcript: it
+    // replaces its current text on every result. Merge against the baseline
+    // committed by earlier (possibly restarted) recognition tasks.
+    // Partials are previews only: merged() never advances the committed
+    // baseline, so repeated partials of one utterance are emitted idempotently.
     let emittedText = accumulateResults
-      ? formattedText
+      ? accumulatedText.merged(with: formattedText)
       : segmentText
     guard !emittedText.isEmpty else { return }
 
@@ -2832,6 +2867,9 @@ private final class SFSpeechNativeSttSession: NativeSttSession {
 
     if result.isFinal {
       cancelSegmentFinalization()
+      if accumulateResults {
+        accumulatedText.commit(emittedText)
+      }
       emitResult(emittedText, isFinal: true)
       commitPendingSegment()
       restartRecognitionAfterFinal()
@@ -2917,6 +2955,12 @@ private final class SFSpeechNativeSttSession: NativeSttSession {
     let text = pendingFinalText.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return }
 
+    // pendingFinalText is already the cumulative full text (see
+    // handleRecognitionResult). Commit it so the next restarted task appends
+    // to this text instead of replacing it.
+    if accumulateResults {
+      accumulatedText.commit(text)
+    }
     emitResult(text, isFinal: true)
     commitPendingSegment()
   }
