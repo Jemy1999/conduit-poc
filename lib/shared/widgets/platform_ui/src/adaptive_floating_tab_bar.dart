@@ -265,8 +265,13 @@ class AdaptiveFloatingTabBar extends StatelessWidget {
         child: Row(
           children: [
             if (tabs.length >= 2) _buildPill(context),
-            const Spacer(),
-            _buildAction(context),
+            if (!action.extended) const Spacer(),
+            // 致学超脑AI：扩展按钮独占剩余宽度，内部再居中取 90%，
+            // 让「新建任务」在侧栏底部又大又好按。
+            if (action.extended)
+              Expanded(child: _buildAction(context))
+            else
+              _buildAction(context),
           ],
         ),
       ),
@@ -336,13 +341,19 @@ class AdaptiveFloatingTabBar extends StatelessWidget {
 
   /// 致学超脑AI：带文字的圆角描边按钮，替代只有一个小圆点的悬浮按钮。
   /// 用 Flutter 绘制，保证各平台（含 iOS 26）都显示图标 + 文字。
-  Widget buildExtendedAction(BuildContext context, {required double height}) {
+  /// [widthFactor] 为按钮占父槽可用宽度的比例；传 null 时按内容宽度布局
+  /// （iOS 26 且旁侧已有 tabs 胶囊时用，避免挤压 tabs）。
+  Widget buildExtendedAction(
+    BuildContext context, {
+    required double height,
+    double? widthFactor = 0.9,
+  }) {
     final theme = Theme.of(context);
     final foreground = actionForegroundColor ?? theme.colorScheme.primary;
     // 致学超脑AI：描边色跟随按钮前景色，避免复用 tabs 胶囊的 borderColor。
     final outline = actionForegroundColor ?? theme.colorScheme.outline;
     final radius = BorderRadius.circular(height / 2);
-    return Semantics(
+    final Widget button = Semantics(
       key: actionKey,
       label: action.label,
       button: true,
@@ -357,23 +368,49 @@ class AdaptiveFloatingTabBar extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: action.onPressed,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Container(
+            // 致学超脑AI：撑到 bar 的完整高度，不再是「细长一条」。
+            constraints: BoxConstraints(minHeight: height),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             child: Row(
-              mainAxisSize: MainAxisSize.min,
+              mainAxisSize: MainAxisSize.max,
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(action.icon, size: 20, color: foreground),
-                const SizedBox(width: 6),
-                Text(
-                  action.label,
-                  style: (theme.textTheme.labelLarge ?? const TextStyle())
-                      .copyWith(color: foreground, fontWeight: FontWeight.w600),
+                Icon(action.icon, size: 24, color: foreground),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    action.label,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: (theme.textTheme.titleSmall ?? const TextStyle())
+                        .copyWith(
+                          color: foreground,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
                 ),
               ],
             ),
           ),
         ),
       ),
+    );
+    // 致学超脑AI：居中占满父槽约 90% 宽度；父槽无界宽度或显式禁用时
+    // 退回内容宽度，避免在 Row / 原生分支里产生溢出。
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (widthFactor == null ||
+            !constraints.hasBoundedWidth ||
+            constraints.maxWidth <= 0) {
+          return button;
+        }
+        final double actionWidth = (constraints.maxWidth * widthFactor)
+            .clamp(0.0, constraints.maxWidth)
+            .toDouble();
+        return Center(child: SizedBox(width: actionWidth, child: button));
+      },
     );
   }
 
@@ -492,7 +529,12 @@ class _NativeFloatingTabBarState extends State<_NativeFloatingTabBar> {
           // 致学超脑AI：带文字的「新建任务」按钮在 iOS 26 也用 Flutter
           // 绘制，避免原生玻璃按钮只显示一个看不懂的小圆点。
           child: action.extended
-              ? bar.buildExtendedAction(context, height: metrics.platter)
+              ? bar.buildExtendedAction(
+                context,
+                height: metrics.platter,
+                // 旁侧已有 tabs 胶囊时按内容宽度，避免挤压 tabs。
+                widthFactor: bar.tabs.length < 2 ? 0.9 : null,
+              )
               // The glass button has no label of its own; announce one control.
               : Semantics(
                   key: bar.actionKey,

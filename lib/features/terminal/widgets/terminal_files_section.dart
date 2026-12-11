@@ -433,10 +433,10 @@ class TerminalFilesSection extends StatelessWidget {
           materialIcon: Icons.edit_outlined,
         ),
       ),
-      // 致学超脑AI：更多菜单增加「移动到…」入口。
+      // 致学超脑AI：更多菜单增加「移动」入口。
       AdaptivePopupMenuItem<String>(
         value: 'move',
-        label: '${l10n.moveToFolder}…',
+        label: l10n.move,
         icon: conduitAdaptivePopupMenuIcon(
           iosSymbol: 'folder',
           materialIcon: Icons.drive_file_move_outlined,

@@ -518,7 +518,7 @@ TextStyle _composerInputTextStyle(bool isRecording) =>
     );
 
 const double _maxCompactComposerControlScale = 1.25;
-const double _cupertinoComposerOverflowIconExtent = IconSize.large;
+const double _cupertinoComposerOverflowIconExtent = IconSize.large + 2;
 
 /// Glyphs for the composer's SF Symbols where the system lacks one.
 const Map<String, IconData> _composerSymbolFallbacks = <String, IconData>{
@@ -526,7 +526,7 @@ const Map<String, IconData> _composerSymbolFallbacks = <String, IconData>{
   'stop.fill': CupertinoIcons.stop_fill,
   'waveform': CupertinoIcons.waveform,
 };
-const double _materialComposerOverflowIconExtent = 28;
+const double _materialComposerOverflowIconExtent = 30;
 
 /// The account and the chat a comparison send was started in.
 typedef _ComposerOwner = ({
@@ -639,9 +639,11 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
 
   // The expanded composer keeps a soft, pill-like corner.
   static const double _composerRadius = AppBorderRadius.xl;
-  static const double _composerHorizontalInset = Spacing.sm;
-  static const double _composerControlSize = TouchTarget.minimum;
-  static const double _composerPrimaryVisualSize = 32;
+  static const double _composerHorizontalInset = Spacing.sm + Spacing.xs;
+  static const double _composerControlSize = TouchTarget.comfortable;
+  static const double _composerPrimaryVisualSize = 34;
+  /// 致学超脑AI：紧凑输入栏图标之间的统一紧凑间距。
+  static const double _composerIconGap = Spacing.xxs;
   static const double _composerActionRowBottomInset = 0;
   static const double _composerTrailingAccessoryInset =
       Spacing.xs + Spacing.xxs;
@@ -4959,20 +4961,20 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
             // 致学超脑AI：加号仍是最左侧按钮。
             if (_isRecording) ...[
               _buildDictationStopButton(size: _composerControlSize),
-              const SizedBox(width: Spacing.xs),
+              const SizedBox(width: _composerIconGap),
             ] else if (compactControls.showLeading) ...[
               _buildOverflowButton(
                 tooltip: overflowButtonLabel,
                 dense: true,
                 nativeActions: nativeAttachmentActions,
               ),
-              const SizedBox(width: Spacing.xs),
+              const SizedBox(width: _composerIconGap),
             ],
-            // 致学超脑AI：切换图标紧贴加号（Spacing.xs）。语音态显示键盘
+            // 致学超脑AI：切换图标紧贴加号（_composerIconGap）。语音态显示键盘
             // 点阵，打字态显示声波；语义与右侧麦克风明确区分开。
             if (voiceAvailable && !_isRecording) ...[
               _buildVoiceSwitchButton(size: _composerControlSize),
-              const SizedBox(width: Spacing.xs),
+              const SizedBox(width: _composerIconGap),
             ],
             Expanded(
               // 同一个 Row 的中间槽位：语音态是「按住说话」整块轻按区，
@@ -5021,7 +5023,7 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
                   ),
             ),
             if (compactControls.showMic) ...[
-              const SizedBox(width: Spacing.xs),
+              const SizedBox(width: _composerIconGap),
               SizedBox(
                 height: conduitScaledControlExtent(
                   context,
@@ -5035,7 +5037,8 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
                 ),
               ),
             ],
-            if (!compactControls.showMic) const SizedBox(width: Spacing.xs),
+            // 致学超脑AI：麦克风与主按钮之间也用同一间距，左右节奏一致。
+            const SizedBox(width: _composerIconGap),
             _buildPrimaryButton(
               hasDraft,
               isGenerating,
@@ -5188,12 +5191,12 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
           context,
           baseExtent: _composerControlSize,
         );
-        var reservedWidth = controlSize + Spacing.xs;
+        var reservedWidth = controlSize + _composerIconGap;
         if (compactControls.showLeading) {
-          reservedWidth += controlSize + Spacing.xs;
+          reservedWidth += controlSize + _composerIconGap;
         }
         if (compactControls.showMic) {
-          reservedWidth += controlSize + Spacing.xs;
+          reservedWidth += controlSize + _composerIconGap;
         }
         final compactTextFieldWidth =
             constraints.maxWidth -
@@ -5809,7 +5812,7 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
       context,
       baseExtent: size ?? _composerControlSize,
     );
-    final iconSize = conduitScaledIconExtent(context, IconSize.large);
+    final iconSize = conduitScaledIconExtent(context, IconSize.large + 2);
     final IconData iconData = active
         ? (Platform.isIOS ? CupertinoIcons.stop_fill : Icons.stop_rounded)
         : (Platform.isIOS ? CupertinoIcons.mic : Icons.mic);
@@ -5913,10 +5916,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     );
     // Cupertino's arrow and waveform symbols have a larger optical footprint.
     // Material's corresponding glyphs need the regular action extent to read
-    // clearly inside the same 32pt visual button.
+    // clearly inside the same visual button.
     final primaryIconSize = conduitScaledIconExtent(
       context,
-      Platform.isIOS ? IconSize.small : IconSize.medium,
+      Platform.isIOS ? IconSize.small + 2 : IconSize.medium + 2,
     );
 
     // Don't allow sending until all uploads are complete.
@@ -6938,7 +6941,7 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
           child: Icon(
             icon,
             color: theme.iconSecondary,
-            size: conduitScaledIconExtent(context, IconSize.medium),
+            size: conduitScaledIconExtent(context, IconSize.medium + 2),
           ),
         ),
       ),

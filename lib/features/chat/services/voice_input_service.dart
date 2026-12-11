@@ -153,6 +153,38 @@ class VoiceInputService implements VoiceModeInput {
   Timer? _intensityDecayTimer;
   List<double>? _vadPendingSamples;
 
+  /// 致学超脑AI（v4.4.7 问题2）：按住说话期间在 service 层独立累积的**全部**
+  /// 原始 PCM（16-bit mono @ [_vadSampleRate]，与采集端 AudioCaptureConfig
+  /// 的 bitRate/channels/sampleRate 一致）。不再依赖 VAD 分段吐片的完整性：
+  /// 每块到达即拷贝一份，松手时一次性拼 WAV 提交，任何停顿都不丢前段。
+  final List<Uint8List> _capturedPcmChunks = <Uint8List>[];
+  int _capturedPcmLength = 0;
+
+  void _appendCapturedPcm(Uint8List pcm) {
+    if (pcm.isEmpty) return;
+    // 采集端可能复用同一 buffer，逐块拷贝以隔离；格式已是 16-bit mono 16 kHz。
+    _capturedPcmChunks.add(Uint8List.fromList(pcm));
+    _capturedPcmLength += pcm.length;
+  }
+
+  void _clearCapturedPcm() {
+    _capturedPcmChunks.clear();
+    _capturedPcmLength = 0;
+  }
+
+  /// 取走并清空全部累积 PCM（调用后缓冲归零，供下一次 listen 重新累积）。
+  Uint8List _takeCapturedPcm() {
+    if (_capturedPcmChunks.isEmpty) return Uint8List(0);
+    final merged = Uint8List(_capturedPcmLength);
+    var offset = 0;
+    for (final chunk in _capturedPcmChunks) {
+      merged.setRange(offset, offset + chunk.length, chunk);
+      offset += chunk.length;
+    }
+    _clearCapturedPcm();
+    return merged;
+  }
+
   Stream<String> get textStream =>
       _textStreamController?.stream ?? const Stream<String>.empty();
   Stream<VoiceTranscriptEvent> get transcriptEvents =>
@@ -863,6 +895,10 @@ class VoiceInputService implements VoiceModeInput {
       // Speech still in progress at the cap is transcribed with the rest. A
       // call holds its recorder, as it does when a pause ends speech.
       _autoStopTimer = Timer(_serverRecordingMaxDuration, () {
+        // 致学超脑AI（v4.4.7 问题2）：PTT「按住说话」的唯一停止点是松手，
+        // 超时不得中途 stop 结算并清空累积音频，否则说很多话会丢前段。
+        // 普通 listen 仍保留这条超时保护。
+        if (_holdUntilManualStopForCurrentListen) return;
         if (_isListening) {
           unawaited(
             _stopListening(
@@ -1051,6 +1087,10 @@ class VoiceInputService implements VoiceModeInput {
 
     if (_usingServerStt) {
       _isListening = false;
+      // 致学超脑AI（v4.4.7 问题2·根治）：先于停 VAD 取走按住期间累积的
+      // 全部原始 PCM（取走即清空）；停录过程中的尾部回调不会落在这次
+      // 提交之后——下一次 start 会重建缓冲。
+      final capturedPcm = _takeCapturedPcm();
       await _stopVadRecording(
         holdRecorderForResponse: holdServerRecorderForResponseWait,
       );
@@ -1062,8 +1102,15 @@ class VoiceInputService implements VoiceModeInput {
         hasTranscriptEventConsumer:
             _transcriptEventController?.hasListener ?? false,
       );
-      if (samples != null && samples.isNotEmpty && shouldProcessSamples) {
-        await _transcribeWithStatus(samples);
+      if (shouldProcessSamples) {
+        if (capturedPcm.isNotEmpty) {
+          // 优先用连续原始 PCM 一次性提交，彻底绕开 VAD 分段吐片的
+          // 覆盖/丢段路径；这是「停顿前内容被截断」的根治。
+          await _transcribePcmWithStatus(capturedPcm);
+        } else if (samples != null && samples.isNotEmpty) {
+          // 无原始 PCM（如测试替身只喂 VAD 片段）时沿用旧路径。
+          await _transcribeWithStatus(samples);
+        }
       }
     } else {
       final wasUsingNativeLocalStt = _usingNativeLocalStt;
@@ -1156,6 +1203,7 @@ class VoiceInputService implements VoiceModeInput {
     }
 
     _vadPendingSamples = null;
+    _clearCapturedPcm(); // 续录开启新一轮累积，不混入上一轮的音频。
     await _setupVadStreams(vad);
     if (lostOwnership()) return false;
     final resumed = await recorderSession.resumeForwarding(
@@ -1183,6 +1231,7 @@ class VoiceInputService implements VoiceModeInput {
     await _disposeVadHandler();
     if (lostOwnership()) return;
     _vadPendingSamples = null;
+    _clearCapturedPcm(); // 新录音从零开始累积全量 PCM。
 
     // Create fresh native resources for every session so audio-focus failures
     // cannot poison the next recording attempt.
@@ -1206,7 +1255,13 @@ class VoiceInputService implements VoiceModeInput {
           sampleRate: _vadSampleRate,
         ),
         connectVad: (audioStream) => _connectServerVad(vad, audioStream),
-        onAudioCaptured: _recording?.add,
+        // 致学超脑AI（v4.4.7 问题2·根治）：在喂波形之外，独立累积全部原始
+        // PCM。采集端 config 为 16 kHz / 1 channel / 16 bit，与 WAV 转换
+        // 头一致，无需重采样，直接拼 WAV 提交即可避免变速/变调。
+        onAudioCaptured: (pcm) {
+          if (_usingServerStt) _appendCapturedPcm(pcm);
+          _recording?.add(pcm);
+        },
         onRecorderError: (error, stackTrace) {
           if (!identical(_serverVadRecorderSession, recorderSession) ||
               !_usingServerStt) {
@@ -1306,8 +1361,11 @@ class VoiceInputService implements VoiceModeInput {
       // the speech still in progress (submitUserSpeechOnPause), and that
       // arrives after a stop has set _isListening to false (#752, #853).
       final pending = _vadPendingSamples;
+      // 致学超脑AI（v4.4.7 问题2·根因①）：首段必须拷贝。若 VAD 复用/续写
+      // 同一 List，直接引用 samples 会让下一次停顿覆盖前一段（停顿前内容
+      // 被截断）；测试替身用独立 List 恰好测不出这个别名问题。
       _vadPendingSamples = pending == null
-          ? samples
+          ? Float64List.fromList(samples)
           : (Float64List(pending.length + samples.length)
               ..setAll(0, pending)
               ..setAll(pending.length, samples));
@@ -1438,11 +1496,19 @@ class VoiceInputService implements VoiceModeInput {
 
   /// Runs one transcription while keeping [transcribing] true for as long as
   /// any transcription is still in flight; VAD stops can overlap.
-  Future<void> _transcribeWithStatus(List<double> samples) {
+  Future<void> _transcribeWithStatus(List<double> samples) =>
+      _runTranscriptionWithStatus(() => _processVadSamples(samples));
+
+  /// 致学超脑AI（v4.4.7 问题2）：全量 PCM 路径与 VAD 片段路径共用同一套
+  /// 进行中状态管理，识别期间 [transcribing] 一样保持 true（动态指示不丢）。
+  Future<void> _transcribePcmWithStatus(Uint8List pcm) =>
+      _runTranscriptionWithStatus(() => _processCapturedPcm(pcm));
+
+  Future<void> _runTranscriptionWithStatus(Future<void> Function() operation) {
     late final Future<void> task;
     task = () async {
       try {
-        await _processVadSamples(samples);
+        await operation();
       } finally {
         _activeTranscriptions.remove(task);
         transcribing.value = _activeTranscriptions.isNotEmpty;
@@ -1476,11 +1542,21 @@ class VoiceInputService implements VoiceModeInput {
   }
 
   Future<void> _processVadSamples(List<double> samples) async {
+    await _submitWavBytes(_samplesToWav(samples));
+  }
+
+  /// 致学超脑AI（v4.4.7 问题2）：按住期间累积的全部原始 PCM 一次性提交。
+  /// 采集格式（16 kHz / mono / 16-bit）与 WAV 头一致，直接拼装不重采样。
+  Future<void> _processCapturedPcm(Uint8List pcm) async {
+    await _submitWavBytes(_pcmBytesToWav(pcm));
+  }
+
+  Future<void> _submitWavBytes(Uint8List wavBytes) async {
     final speech = _listeningSpeech;
     if (speech == null || !speech.canTranscribe) return;
+    if (wavBytes.isEmpty) return;
 
     try {
-      final wavBytes = _samplesToWav(samples);
       final fileName =
           'conduit_voice_${DateTime.now().millisecondsSinceEpoch}.wav';
 
@@ -1582,19 +1658,13 @@ class VoiceInputService implements VoiceModeInput {
     return scaled.clamp(0, 10);
   }
 
-  Uint8List _samplesToWav(List<double> samples) {
-    if (samples.isEmpty) {
-      return Uint8List(0);
-    }
-    final dataLength = samples.length * 2; // 2 bytes per sample (16-bit)
-    final bytesPerSample = 2;
-    final numChannels = 1;
+  /// 44 字节 PCM WAV 头，16 kHz / mono / 16-bit —— VAD 浮点片段路径与
+  /// 全量原始 PCM 路径共用，确保两者采样率/位深完全一致。
+  void _writeWavHeader(Uint8List buffer, int dataLength) {
+    const bytesPerSample = 2;
+    const numChannels = 1;
     final byteRate = _vadSampleRate * numChannels * bytesPerSample;
     final blockAlign = numChannels * bytesPerSample;
-    const headerSize = 44;
-
-    final totalSize = headerSize + dataLength;
-    final buffer = Uint8List(totalSize);
     final view = ByteData.view(buffer.buffer);
 
     // RIFF chunk
@@ -1615,9 +1685,20 @@ class VoiceInputService implements VoiceModeInput {
     // data chunk
     buffer.setRange(36, 40, ascii.encode('data'));
     view.setUint32(40, dataLength, Endian.little);
+  }
+
+  Uint8List _samplesToWav(List<double> samples) {
+    if (samples.isEmpty) {
+      return Uint8List(0);
+    }
+    final dataLength = samples.length * 2; // 2 bytes per sample (16-bit)
+    const headerSize = 44;
+    final buffer = Uint8List(headerSize + dataLength);
+    _writeWavHeader(buffer, dataLength);
 
     // Write samples
-    var offset = 44;
+    final view = ByteData.view(buffer.buffer);
+    var offset = headerSize;
     for (var i = 0; i < samples.length; i++) {
       final clamped = samples[i].clamp(-1.0, 1.0);
       // Convert float to 16-bit PCM
@@ -1626,6 +1707,17 @@ class VoiceInputService implements VoiceModeInput {
       offset += 2;
     }
 
+    return buffer;
+  }
+
+  /// 致学超脑AI（v4.4.7 问题2）：把累积的原始 16-bit mono PCM 直接封装成
+  /// 与 [_samplesToWav] 完全同格式的 WAV，不重采样、不改变位深。
+  Uint8List _pcmBytesToWav(Uint8List pcm) {
+    if (pcm.isEmpty) return Uint8List(0);
+    const headerSize = 44;
+    final buffer = Uint8List(headerSize + pcm.length);
+    _writeWavHeader(buffer, pcm.length);
+    buffer.setRange(headerSize, headerSize + pcm.length, pcm);
     return buffer;
   }
 
