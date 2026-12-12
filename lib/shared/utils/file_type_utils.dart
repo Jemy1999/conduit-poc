@@ -3,6 +3,17 @@ import 'dart:io' show Platform;
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
+/// 致学超脑AI：文件类型徽章（彩色圆角方块 + 白色后缀标签）的规格。
+class _FileBadgeSpec {
+  const _FileBadgeSpec(this.label, this.color);
+
+  /// 方块上的白色粗体标签，通常是三个大写字母（如 `PNG`、`DOC`、`PDF`）。
+  final String label;
+
+  /// 方块底色。
+  final Color color;
+}
+
 /// Utilities for file type detection, icon selection, and formatting.
 ///
 /// Provides platform-aware icon selection (Cupertino on iOS, Material
@@ -152,6 +163,108 @@ class FileTypeUtils {
     if (isImage(extension)) return Colors.teal;
     if (isVideo(extension)) return Colors.pink;
     return fallback;
+  }
+
+  /// 致学超脑AI：文件徽章的「标签 + 底色」映射表。
+  ///
+  /// 键为带前导点的小写后缀；取值集中管理，供文件列表的彩色方块徽章使用，
+  /// 不影响现有的 [iconForExtension] / [colorForExtension] 调用方。
+  static const Map<String, _FileBadgeSpec> _badgeSpecs = {
+    // 图片：PNG 亮绿、JPG 橙、GIF 青绿、WEBP 浅蓝、SVG 紫。
+    '.png': _FileBadgeSpec('PNG', Color(0xFF2FBF71)),
+    '.jpg': _FileBadgeSpec('JPG', Color(0xFFFF9500)),
+    '.jpeg': _FileBadgeSpec('JPG', Color(0xFFFF9500)),
+    '.gif': _FileBadgeSpec('GIF', Color(0xFF00B8A9)),
+    '.webp': _FileBadgeSpec('WEBP', Color(0xFF29B6F6)),
+    '.svg': _FileBadgeSpec('SVG', Color(0xFF8E5CF7)),
+    '.bmp': _FileBadgeSpec('BMP', Color(0xFF26A69A)),
+    '.heic': _FileBadgeSpec('HEIC', Color(0xFF26A69A)),
+    '.heif': _FileBadgeSpec('HEIC', Color(0xFF26A69A)),
+    '.dng': _FileBadgeSpec('DNG', Color(0xFF26A69A)),
+    '.raw': _FileBadgeSpec('RAW', Color(0xFF26A69A)),
+    '.cr2': _FileBadgeSpec('CR2', Color(0xFF26A69A)),
+    '.nef': _FileBadgeSpec('NEF', Color(0xFF26A69A)),
+    '.arw': _FileBadgeSpec('ARW', Color(0xFF26A69A)),
+    '.orf': _FileBadgeSpec('ORF', Color(0xFF26A69A)),
+    '.rw2': _FileBadgeSpec('RW2', Color(0xFF26A69A)),
+    // 文档：DOC 蓝、TXT 灰蓝、MD 靛蓝、RTF 深蓝。
+    '.doc': _FileBadgeSpec('DOC', Color(0xFF4285F4)),
+    '.docx': _FileBadgeSpec('DOC', Color(0xFF4285F4)),
+    '.odt': _FileBadgeSpec('DOC', Color(0xFF4285F4)),
+    '.rtf': _FileBadgeSpec('RTF', Color(0xFF4A7FD0)),
+    '.txt': _FileBadgeSpec('TXT', Color(0xFF78909C)),
+    '.text': _FileBadgeSpec('TXT', Color(0xFF78909C)),
+    '.log': _FileBadgeSpec('TXT', Color(0xFF78909C)),
+    '.md': _FileBadgeSpec('MD', Color(0xFF5C6BC0)),
+    '.markdown': _FileBadgeSpec('MD', Color(0xFF5C6BC0)),
+    '.mdx': _FileBadgeSpec('MD', Color(0xFF5C6BC0)),
+    // PDF：红。
+    '.pdf': _FileBadgeSpec('PDF', Color(0xFFEA4335)),
+    // 表格：XLS 深绿、CSV 绿。
+    '.xls': _FileBadgeSpec('XLS', Color(0xFF1E8E3E)),
+    '.xlsx': _FileBadgeSpec('XLS', Color(0xFF1E8E3E)),
+    '.ods': _FileBadgeSpec('XLS', Color(0xFF1E8E3E)),
+    '.csv': _FileBadgeSpec('CSV', Color(0xFF0F9D58)),
+    // 演示：PPT 橙红。
+    '.ppt': _FileBadgeSpec('PPT', Color(0xFFFF6D00)),
+    '.pptx': _FileBadgeSpec('PPT', Color(0xFFFF6D00)),
+    '.odp': _FileBadgeSpec('PPT', Color(0xFFFF6D00)),
+    // 压缩：ZIP 琥珀黄、RAR 紫、其它棕。
+    '.zip': _FileBadgeSpec('ZIP', Color(0xFFF5A623)),
+    '.rar': _FileBadgeSpec('RAR', Color(0xFF9C27B0)),
+    '.7z': _FileBadgeSpec('7Z', Color(0xFF8D6E63)),
+    '.tar': _FileBadgeSpec('TAR', Color(0xFF8D6E63)),
+    '.gz': _FileBadgeSpec('GZ', Color(0xFF8D6E63)),
+    '.tgz': _FileBadgeSpec('TGZ', Color(0xFF8D6E63)),
+    // 音频：粉。
+    '.mp3': _FileBadgeSpec('MP3', Color(0xFFEC407A)),
+    '.wav': _FileBadgeSpec('WAV', Color(0xFFEC407A)),
+    '.flac': _FileBadgeSpec('FLAC', Color(0xFFEC407A)),
+    '.m4a': _FileBadgeSpec('M4A', Color(0xFFEC407A)),
+    '.aac': _FileBadgeSpec('AAC', Color(0xFFEC407A)),
+    // 视频：深紫。
+    '.mp4': _FileBadgeSpec('MP4', Color(0xFF7E57C2)),
+    '.mov': _FileBadgeSpec('MOV', Color(0xFF7E57C2)),
+    '.avi': _FileBadgeSpec('AVI', Color(0xFF7E57C2)),
+    '.mkv': _FileBadgeSpec('MKV', Color(0xFF7E57C2)),
+    // 代码 / 其它：JSON 琥珀、PY Python 蓝、HTML 橙红。
+    '.json': _FileBadgeSpec('JSON', Color(0xFFFB8C00)),
+    '.xml': _FileBadgeSpec('XML', Color(0xFFFB8C00)),
+    '.yaml': _FileBadgeSpec('YAML', Color(0xFFFB8C00)),
+    '.yml': _FileBadgeSpec('YAML', Color(0xFFFB8C00)),
+    '.py': _FileBadgeSpec('PY', Color(0xFF3776AB)),
+    '.dart': _FileBadgeSpec('DART', Color(0xFF0175C2)),
+    '.js': _FileBadgeSpec('JS', Color(0xFFE6A700)),
+    '.ts': _FileBadgeSpec('TS', Color(0xFF3178C6)),
+    '.html': _FileBadgeSpec('HTML', Color(0xFFE44D26)),
+    '.htm': _FileBadgeSpec('HTML', Color(0xFFE44D26)),
+    '.xhtml': _FileBadgeSpec('HTML', Color(0xFFE44D26)),
+    '.css': _FileBadgeSpec('CSS', Color(0xFF2965F1)),
+    '.sh': _FileBadgeSpec('SH', Color(0xFF4CAF50)),
+    '.sql': _FileBadgeSpec('SQL', Color(0xFF009688)),
+  };
+
+  /// 返回文件徽章上的白色粗体标签。
+  ///
+  /// 已知类型返回归一化标签（`.docx` → `DOC`、`.jpeg` → `JPG`、
+  /// `.xlsx` → `XLS`、`.pptx` → `PPT`）；未知但有后缀时返回实际后缀的大写
+  /// 形式（最多 4 个字母）；无后缀返回 `FILE`。[extension] 为带前导点的
+  /// 小写后缀。
+  static String badgeLabelForExtension(String extension) {
+    final ext = extension.toLowerCase();
+    final spec = _badgeSpecs[ext];
+    if (spec != null) return spec.label;
+    if (ext.isEmpty || ext == '.') return 'FILE';
+    final raw = ext.substring(1).toUpperCase();
+    return raw.length > 4 ? raw.substring(0, 4) : raw;
+  }
+
+  /// 返回文件徽章的底色；未知类型使用 [fallback]（中性灰）。
+  static Color badgeColorForExtension(
+    String extension, {
+    required Color fallback,
+  }) {
+    return _badgeSpecs[extension.toLowerCase()]?.color ?? fallback;
   }
 
   /// Extracts the file extension from a filename.

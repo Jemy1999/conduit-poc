@@ -10,25 +10,16 @@ import '../../hermes/models/hermes_inline_diff.dart';
 
 /// The updates a status timeline shows.
 ///
-/// Hidden updates never show. Once the turn is over, an update still
-/// reporting `done: false` goes too, unless none reported done at all: then
-/// the last one stays, so the row does not vanish at settle and the best
-/// description of what the turn did survives.
+/// Every non-hidden update stays visible for the whole turn — while it runs
+/// and after it settles. Dropping in-flight (`done: false`) updates at settle
+/// made the whole process history vanish the moment the answer arrived, so
+/// the user only saw the final result pop in. Live progress needs the full
+/// timeline to survive; [isStreaming] is kept for call-site compatibility.
 List<ChatStatusUpdate> filterVisibleStatusUpdates(
   List<ChatStatusUpdate> updates, {
   required bool isStreaming,
 }) {
-  final visible = updates
-      .where((u) => u.hidden != true)
-      .toList(growable: false);
-  if (isStreaming) {
-    return visible;
-  }
-  final settled = visible.where((u) => u.done != false).toList(growable: false);
-  if (settled.isEmpty && visible.isNotEmpty) {
-    return [visible.last];
-  }
-  return settled;
+  return updates.where((u) => u.hidden != true).toList(growable: false);
 }
 
 /// The lines core words itself (rather than Open WebUI's description or

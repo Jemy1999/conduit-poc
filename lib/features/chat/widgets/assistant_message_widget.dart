@@ -1429,6 +1429,11 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
 
   Widget _buildDocumentationMessage() {
     widget.debugOnShellBuild?.call();
+    // 致学超脑AI：running 期间过程由 chat_page 的 StreamingTurnFooter +
+    // StreamingStatusTimeline 统一展示。这里用与 footer 同源的会话级信号，
+    // 让消息体内旧的过程行让位，避免同一份 statusHistory 被显示两次；
+    // 会话结束后 footer 消失，消息体重新展示完整历史时间线。
+    final sessionIsStreaming = ref.watch(isChatStreamingProvider);
     final displayStatusHistory = filterVisibleStatusUpdates(
       widget.message.statusHistory,
       isStreaming: _uiTreatsAsStreaming,
@@ -1520,7 +1525,7 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
                   const SizedBox(height: Spacing.md),
                 ],
 
-                if (hasStatusTimeline) ...[
+                if (hasStatusTimeline && !sessionIsStreaming) ...[
                   StreamingStatusWidget(
                     updates: displayStatusHistory,
                     isStreaming: _uiTreatsAsStreaming,

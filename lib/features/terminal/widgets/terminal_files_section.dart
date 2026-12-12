@@ -252,15 +252,6 @@ class TerminalFilesSection extends StatelessWidget {
           ].join(' · ');
 
     final extension = FileTypeUtils.extensionFromName(entry.name);
-    final iconColor = entry.isDirectory
-        ? theme.textSecondary
-        : FileTypeUtils.colorForExtension(
-            extension,
-            fallback: theme.textSecondary,
-          );
-    final entryIcon = entry.isDirectory
-        ? UiUtils.folderIcon
-        : FileTypeUtils.iconForExtension(extension);
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -277,9 +268,11 @@ class TerminalFilesSection extends StatelessWidget {
         preserveTrailingSemantics: true,
         padding: const EdgeInsets.all(Spacing.md),
         onTap: () => _openEntry(context, entry),
-        // 致学超脑AI：按扩展名显示彩色图标（PDF 红 / Word 蓝 / Excel 绿 /
-        // 图片青 / HTML 橙 / MD 紫 …），目录保持中性色。
-        leading: Icon(entryIcon, color: iconColor),
+        // 致学超脑AI：文件左侧显示「彩色圆角方块 + 白色粗体后缀」徽章
+        // （PNG 绿 / DOC 蓝 / PDF 红 / XLS 绿 / PPT 橙红 …），目录沿用文件夹图标。
+        leading: entry.isDirectory
+            ? Icon(UiUtils.folderIcon, color: theme.textSecondary)
+            : _FileTypeBadge(extension: extension),
         title: sanitizeUtf16(entry.displayName),
         subtitle: subtitle.isEmpty ? null : sanitizeUtf16(subtitle),
         trailing: AdaptiveTooltip(
@@ -452,6 +445,49 @@ class TerminalFilesSection extends StatelessWidget {
         ),
       ),
     ];
+  }
+}
+
+/// 致学超脑AI：文件类型徽章——彩色圆角方块 + 白色粗体后缀标签。
+///
+/// 34×34 的尺寸适配 [UtilityRow] 在 iOS 下的 40pt leading 槽位；
+/// 目录不使用本徽章，仍沿用中性色文件夹图标。
+class _FileTypeBadge extends StatelessWidget {
+  const _FileTypeBadge({required this.extension});
+
+  /// 带前导点的小写后缀，如 `.png`。
+  final String extension;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = FileTypeUtils.badgeLabelForExtension(extension);
+    final color = FileTypeUtils.badgeColorForExtension(
+      extension,
+      fallback: const Color(0xFF78909C),
+    );
+    // 四字母后缀（WEBP/JSON…）缩小字号，保证在方块内完整显示。
+    final fontSize = label.length > 3 ? 10.0 : 12.0;
+    return Container(
+      width: 34,
+      height: 34,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(AppBorderRadius.sm),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.clip,
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w800,
+          letterSpacing: -0.3,
+          height: 1.0,
+        ),
+      ),
+    );
   }
 }
 

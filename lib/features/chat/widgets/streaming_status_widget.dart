@@ -4,6 +4,8 @@ import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 
+import 'package:flutter/widgets.dart' show WidgetsBinding;
+
 import 'package:conduit_core/features/chat/views/chat_status_display.dart';
 import 'package:conduit_core/models/chat_message.dart';
 
@@ -34,6 +36,115 @@ class StreamingStatusWidget extends StatefulWidget {
   @override
   State<StreamingStatusWidget> createState() => _StreamingStatusWidgetState();
 }
+
+/// WorkBuddy-style live progress box for a running turn.
+///
+/// Unlike [StreamingStatusWidget], which collapses the history to a single
+/// summary row, this widget renders the whole status history as a small,
+/// height-capped, auto-scrolling list. Every status update the server pushes
+/// is appended and revealed immediately (thinking, reading, web/knowledge
+/// queries, tool calls, server feedback), so the user can watch the turn work
+/// step by step instead of seeing one static "thinking" line followed by the
+/// whole answer at once. It belongs in the running footer, below the user's
+/// message and above/around the streamed answer.
+class StreamingStatusTimeline extends StatefulWidget {
+  const StreamingStatusTimeline({
+    super.key,
+    required this.updates,
+    this.isStreaming = true,
+    this.maxHeight = 220,
+  });
+
+  final List<ChatStatusUpdate> updates;
+  final bool isStreaming;
+
+  /// Keeps the box compact; the full history stays reachable by scrolling.
+  final double maxHeight;
+
+  @override
+  State<StreamingStatusTimeline> createState() =>
+      _StreamingStatusTimelineState();
+}
+
+class _StreamingStatusTimelineState extends State<StreamingStatusTimeline> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollToLatest(animated: false);
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant StreamingStatusTimeline oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.updates.length != widget.updates.length ||
+        (widget.updates.isNotEmpty &&
+            oldWidget.updates.last != widget.updates.last) ||
+        oldWidget.isStreaming != widget.isStreaming) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _scrollToLatest(animated: true);
+      });
+    }
+  }
+
+  void _scrollToLatest({required bool animated}) {
+    if (!mounted || !_scrollController.hasClients) return;
+    final target = _scrollController.position.maxScrollExtent;
+    if (target <= 0) return;
+    if (animated && !context.reduceMotion) {
+      _scrollController.animateTo(
+        target,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
+      return;
+    }
+    _scrollController.jumpTo(target);
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final displayUpdates = filterVisibleStatusUpdates(
+      widget.updates,
+      isStreaming: widget.isStreaming,
+    );
+    if (displayUpdates.isEmpty) return const SizedBox.shrink();
+
+    final theme = context.conduitTheme;
+    return Container(
+      width: double.infinity,
+      constraints: BoxConstraints(maxHeight: widget.maxHeight),
+      decoration: BoxDecoration(
+        color: theme.surfaceContainer.withValues(alpha: 0.55),
+        border: Border.all(
+          color: theme.dividerColor.withValues(alpha: 0.35),
+        ),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Spacing.sm,
+        vertical: Spacing.xs,
+      ),
+      child: SingleChildScrollView(
+        controller: _scrollController,
+        child: _MinimalHistoryTimeline(
+          updates: displayUpdates,
+          isStreaming: widget.isStreaming,
+        ),
+      ),
+    );
+  }
+}
+
 
 class _StreamingStatusWidgetState extends State<StreamingStatusWidget> {
   @override

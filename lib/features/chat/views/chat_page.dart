@@ -162,6 +162,7 @@ import 'package:conduit_core/features/chat/views/chat_timeline_render_model.dart
 import 'package:conduit_core/features/chat/views/chat_turn_render_state.dart';
 
 import '../widgets/streaming_turn_footer.dart';
+import '../widgets/streaming_status_widget.dart' show StreamingStatusTimeline;
 import '../widgets/openwebui_prompt_overlay.dart';
 import '../widgets/openwebui_task_list.dart';
 import '../widgets/chat_timeline_viewport.dart';
@@ -3138,6 +3139,31 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     );
   }
 
+  /// 致学超脑AI：按时间稳定正序排列时间线消息。服务端快照合并（重开/恢复
+  /// 会话）可能把新回复带回旧消息之上；这里以时间为序、时间戳相同则保持原
+  /// 有插入顺序，保证「新发的消息 + 它的回复」永远排在最下面。正常正序时
+  /// 直接复用原列表，不产生额外分配。
+  List<ChatMessage> _chronologicallyOrderedMessages(List<ChatMessage> source) {
+    if (source.length < 2) return source;
+    var needsSort = false;
+    for (var i = 1; i < source.length; i += 1) {
+      if (source[i].timestamp.isBefore(source[i - 1].timestamp)) {
+        needsSort = true;
+        break;
+      }
+    }
+    if (!needsSort) return source;
+    final indexed = <({int index, ChatMessage message})>[
+      for (var i = 0; i < source.length; i += 1)
+        (index: i, message: source[i]),
+    ];
+    indexed.sort((a, b) {
+      final byTime = a.message.timestamp.compareTo(b.message.timestamp);
+      return byTime != 0 ? byTime : a.index.compareTo(b.index);
+    });
+    return [for (final entry in indexed) entry.message];
+  }
+
   Widget _buildMessagesList(ThemeData theme, WidgetRef watchRef) {
     watchRef.watch(chatMessageStructureSignatureProvider);
     // Rebuild the list shell only when streaming starts or ends so pin-to-top
@@ -3145,7 +3171,9 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     final isStreaming = watchRef.watch(isChatStreamingProvider);
     // History is already in memory. Let the sliver lazily build the full list
     // so revealing earlier messages cannot change the scrollbar's range.
-    final messages = watchRef.read(chatMessagesProvider);
+    final messages = _chronologicallyOrderedMessages(
+      watchRef.read(chatMessagesProvider),
+    );
     _releasePinWhosePromptLeft(messages);
     final pinnedAssistantId = _pinnedStreamingMessageId;
     final pinnedAssistantPhase = pinnedAssistantId == null
@@ -3386,10 +3414,29 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                   ),
                 );
                 if (latestMessage == null) return const SizedBox.shrink();
-                return StreamingTurnFooter(
-                  message: latestMessage,
-                  isStreaming: isStreaming,
-                  suppressStreamingHaptics: suppressAssistantStreamingHaptics,
+                // 致学超脑AI：WorkBuddy 式实时过程框。会话级 isStreaming 为真时，
+                // 只要服务端推来 status update（正在读取/检索/调用工具/服务器反馈），
+                // 就在用户消息下方的小框里逐条追加并自动滚动，不再等结束才显示。
+                // 旋转图标 + 正在思考 + 读秒 + 波浪仍由 StreamingTurnFooter 常驻保留。
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (latestMessage.statusHistory.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: Spacing.xs),
+                        child: StreamingStatusTimeline(
+                          updates: latestMessage.statusHistory,
+                          isStreaming: isStreaming,
+                        ),
+                      ),
+                    StreamingTurnFooter(
+                      message: latestMessage,
+                      isStreaming: isStreaming,
+                      suppressStreamingHaptics:
+                          suppressAssistantStreamingHaptics,
+                    ),
+                  ],
                 );
               },
             ),
