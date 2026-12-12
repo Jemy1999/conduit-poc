@@ -575,109 +575,10 @@ HermesTranscriptRefreshStep hermesTranscriptRefreshStep({
   return HermesTranscriptRefreshStep.apply;
 }
 
-/// 致学超脑AI（v4.4.7 问题1）：悬浮状态条的阶段。
-///
-/// 思考 / 连接工具 / 分析 / 其它运算分别对应不同文案；无活动阶段为 [none]。
-enum _FloatingLiveStage { none, thinking, connectingTool, analyzing }
-
-/// 从消息列表推导当前所处阶段：在途（done:false 且未隐藏）工具/分析状态
-/// 优先，其次才看 isStreaming。这样 message.isStreaming 已回落为 false、
-/// 但服务端仍在连接工具/分析时也能给出正确文案，杜绝界面空白。
-_FloatingLiveStage _floatingLiveStageForMessages(List<ChatMessage> messages) {
-  for (var index = messages.length - 1; index >= 0; index--) {
-    final message = messages[index];
-    if (message.role != 'assistant') continue;
-    final history = message.statusHistory;
-    for (var i = history.length - 1; i >= 0; i--) {
-      final update = history[i];
-      if (update.hidden == true || update.done != false) continue;
-      final action = update.action?.toLowerCase() ?? '';
-      final description = update.description?.toLowerCase() ?? '';
-      if (action.contains('tool') ||
-          description.contains('tool') ||
-          action.contains('search') ||
-          action.contains('query') ||
-          action.contains('knowledge')) {
-        return _FloatingLiveStage.connectingTool;
-      }
-      if (action.contains('analy') ||
-          description.contains('analy') ||
-          action.contains('reason') ||
-          description.contains('reason')) {
-        return _FloatingLiveStage.analyzing;
-      }
-      return _FloatingLiveStage.thinking;
-    }
-    // 没有在途工具状态时，transport 仍在 streaming 视作「正在思考」。
-    if (message.isStreaming) return _FloatingLiveStage.thinking;
-  }
-  return _FloatingLiveStage.none;
-}
-
-/// 常驻在输入栏上方的状态条：持续转动的 activity spinner + 阶段文字。
-///
-/// 刻意不进 CustomScrollView、不看 shouldHide/opacity，作为叠加在
-/// v4.4.5/4.4.6 footer 之上的「常驻保险」；无论渐变遮罩、滚动位置还是
-/// 输入区都不会把它淡化或藏掉。
-class _FloatingLiveStatusPill extends ConsumerWidget {
-  const _FloatingLiveStatusPill();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final isStreaming = ref.watch(isChatStreamingProvider);
-    final stage = ref.watch(
-      chatMessagesProvider.select(_floatingLiveStageForMessages),
-    );
-    if (!isStreaming && stage == _FloatingLiveStage.none) {
-      return const SizedBox.shrink();
-    }
-
-    final theme = Theme.of(context);
-    final l10n = AppLocalizations.of(context)!;
-    final label = switch (stage) {
-      _FloatingLiveStage.connectingTool => l10n.connecting,
-      _FloatingLiveStage.analyzing => l10n.analyzing,
-      _ => l10n.thinking,
-    };
-
-    return IgnorePointer(
-      child: Center(
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-          decoration: BoxDecoration(
-            color: theme.colorScheme.surfaceContainerHighest.withValues(
-              alpha: 0.94,
-            ),
-            borderRadius: BorderRadius.circular(18),
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: theme.shadowColor.withValues(alpha: 0.16),
-                blurRadius: 10,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              AdaptiveProgressIndicator.activity(
-                radius: 8,
-                color: theme.colorScheme.primary,
-              ),
-              const SizedBox(width: 10),
-              Text(
-                label,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
+// 致学超脑AI v4.4.8：v4.4.7 的常驻悬浮状态条已移除。运行态反馈统一由
+// 时间线的 StreamingTurnFooter 绑定在 tail assistant（用户消息之后）显示，
+// 且只在会话级 isStreaming 为真时出现；历史消息残留的 isStreaming 与工具
+// 状态历史都不再触发，静止会话不会盖住任何消息气泡。
 
 class ChatPage extends ConsumerStatefulWidget {
   const ChatPage({super.key});
@@ -752,6 +653,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
   // the stable-layout cache hit its identity fast path.
   List<ChatMessage>? _timelineModelSource;
   int _timelineModelGeneration = -1;
+  bool _timelineModelStreaming = false;
   ChatTimelineRenderModel? _timelineModelMemo;
   ChatTimelineRenderModel? _rowBuilderTimeline;
   _ChatListStableLayoutMetadata? _rowBuilderLayout;
@@ -3375,7 +3277,10 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       models: models,
       apiService: apiService,
     );
-    final timeline = _resolveTimelineRenderModel(messages);
+    final timeline = _resolveTimelineRenderModel(
+      messages,
+      isStreaming: isStreaming,
+    );
     _scheduleMarkdownPrewarm(messages, layoutMetadata: layoutMetadata);
     _syncLayoutBottomAnchor();
 
@@ -3483,6 +3388,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                 if (latestMessage == null) return const SizedBox.shrink();
                 return StreamingTurnFooter(
                   message: latestMessage,
+                  isStreaming: isStreaming,
                   suppressStreamingHaptics: suppressAssistantStreamingHaptics,
                 );
               },
@@ -3565,18 +3471,22 @@ class _ChatPageState extends ConsumerState<ChatPage> {
   }
 
   ChatTimelineRenderModel _resolveTimelineRenderModel(
-    List<ChatMessage> messages,
-  ) {
+    List<ChatMessage> messages, {
+    required bool isStreaming,
+  }) {
     final memo = _timelineModelMemo;
     if (memo != null &&
         identical(_timelineModelSource, messages) &&
-        _timelineModelGeneration == _conversationOwnerGeneration) {
+        _timelineModelGeneration == _conversationOwnerGeneration &&
+        _timelineModelStreaming == isStreaming) {
       return memo;
     }
     _timelineModelSource = messages;
     _timelineModelGeneration = _conversationOwnerGeneration;
+    _timelineModelStreaming = isStreaming;
     return _timelineModelMemo = ChatTimelineRenderModel.fromMessages(
       messages,
+      isStreaming: isStreaming,
       duplicateReportScope:
           '${identityHashCode(this)}:$_conversationOwnerGeneration',
     );
@@ -4800,19 +4710,6 @@ class _ChatPageState extends ConsumerState<ChatPage> {
                 right: 0,
                 bottom: 0,
                 child: _buildComposerSection(context),
-              ),
-              // 致学超脑AI（v4.4.7 问题1）：常驻悬浮状态条。放在输入区之后
-              // 保证 Z 序高于渐变遮罩与输入区；bottom 落在 scroll-to-bottom
-              // 按钮上方一点，避免与之重叠。它不进 CustomScrollView，
-              // 思考/连接工具/分析/运算全程 spinner + 文字常驻，绝不空白。
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom:
-                    _composerTopInset(context) +
-                    _kScrollToLatestButtonSize +
-                    Spacing.xs,
-                child: const _FloatingLiveStatusPill(),
               ),
               ChatVoiceModeOverlay(
                 key: _voiceOverlayKey,

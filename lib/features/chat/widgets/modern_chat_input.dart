@@ -644,6 +644,14 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   static const double _composerPrimaryVisualSize = 34;
   /// 致学超脑AI：紧凑输入栏图标之间的统一紧凑间距。
   static const double _composerIconGap = Spacing.xxs;
+  /// 致学超脑AI：左侧加号以右侧圆形主按钮的可见边缘为基准对齐。
+  /// 右侧圆盘（_composerPrimaryVisualSize）在 _composerControlSize 的触摸区
+  /// 内居中，可见边缘相对边框内缩 (control - visual) / 2；左侧加号图标同样
+  /// 居中，收掉这段内缩后两侧到输入条边框的距离相等（真机观感左=右）。
+  static const double _composerLeadingInset = Spacing.sm;
+  /// 致学超脑AI：波形图标仅做视觉左移以收紧与加号的间距，触摸区保持原样，
+  /// 点按热区与语音切换语义都不变。
+  static const double _composerLeadingIconShift = Spacing.sm;
   static const double _composerActionRowBottomInset = 0;
   static const double _composerTrailingAccessoryInset =
       Spacing.xs + Spacing.xxs;
@@ -4949,7 +4957,7 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         key: const ValueKey('compact-composer-content'),
         height: compactControlExtent,
         padding: const EdgeInsets.fromLTRB(
-          _composerHorizontalInset,
+          _composerLeadingInset,
           0,
           _composerHorizontalInset,
           _composerActionRowBottomInset,
@@ -4973,7 +4981,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
             // 致学超脑AI：切换图标紧贴加号（_composerIconGap）。语音态显示键盘
             // 点阵，打字态显示声波；语义与右侧麦克风明确区分开。
             if (voiceAvailable && !_isRecording) ...[
-              _buildVoiceSwitchButton(size: _composerControlSize),
+              _buildVoiceSwitchButton(
+                size: _composerControlSize,
+                visualShift: _composerLeadingIconShift,
+              ),
               const SizedBox(width: _composerIconGap),
             ],
             Expanded(
@@ -6885,7 +6896,10 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   /// 打字），打字模式显示声波（点按切语音）——绝不再用 mic 图标，避免与右侧
   /// 麦克风混淆。长按唤起语音只在用户主动切到「按住说话」模式后的
   /// [_buildVoiceBar] 生效，打字态禁用长按，避免抢走输入焦点与光标。
-  Widget _buildVoiceSwitchButton({required double size}) {
+  Widget _buildVoiceSwitchButton({
+    required double size,
+    double visualShift = 0,
+  }) {
     final theme = context.conduitTheme;
     final bool inVoiceMode = _voiceBarMode;
     final IconData icon = inVoiceMode
@@ -6938,10 +6952,13 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
         width: size,
         height: size,
         child: Center(
-          child: Icon(
-            icon,
-            color: theme.iconSecondary,
-            size: conduitScaledIconExtent(context, IconSize.medium + 2),
+          child: Transform.translate(
+            offset: Offset(-visualShift, 0),
+            child: Icon(
+              icon,
+              color: theme.iconSecondary,
+              size: conduitScaledIconExtent(context, IconSize.medium + 2),
+            ),
           ),
         ),
       ),

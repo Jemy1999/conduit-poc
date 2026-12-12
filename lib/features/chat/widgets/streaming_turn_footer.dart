@@ -27,10 +27,15 @@ class StreamingTurnFooter extends ConsumerStatefulWidget {
     super.key,
     required this.message,
     this.suppressStreamingHaptics = false,
+    this.isStreaming,
   });
 
   final ChatMessage message;
   final bool suppressStreamingHaptics;
+
+  /// 会话级流式状态，由时间线调用方传入，优先于消息自身残留的 isStreaming；
+  /// 为空时保持旧行为（独立使用与测试）。
+  final bool? isStreaming;
 
   @override
   ConsumerState<StreamingTurnFooter> createState() =>
@@ -94,7 +99,10 @@ class _StreamingTurnFooterState extends ConsumerState<StreamingTurnFooter> {
     // 但 running 态依然要保留「圆形图标 + 正在思考 + 读秒 + 三点波浪」常驻。
     // 旧逻辑用 !hasQueuedCompletion 把它整块抑制掉，网络一抖就变成空白，
     // 用户误以为后端停了；这里改为叠加显示，不再让 queued 抑制 footer。
-    final shouldShow = shouldShowStreamingTurnFooter(message: widget.message);
+    final shouldShow = shouldShowStreamingTurnFooter(
+      message: widget.message,
+      isStreaming: widget.isStreaming,
+    );
     _syncRunningHaptic(shouldShow);
     final hasStreamedContent = ref.watch(
       streamingContentProvider.select(
@@ -216,8 +224,13 @@ class _StreamingTurnFooterState extends ConsumerState<StreamingTurnFooter> {
 }
 
 @visibleForTesting
-bool shouldShowStreamingTurnFooter({required ChatMessage message}) {
-  return chatTurnPhaseShowsRunningFooter(chatTurnPhaseForMessage(message));
+bool shouldShowStreamingTurnFooter({
+  required ChatMessage message,
+  bool? isStreaming,
+}) {
+  return chatTurnPhaseShowsRunningFooter(
+    chatTurnPhaseForMessage(message, isStreaming: isStreaming),
+  );
 }
 
 /// 致学超脑AI：用户要求「正在思考」在 running 全程常驻，不因中间正文、工具

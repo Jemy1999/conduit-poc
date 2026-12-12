@@ -897,7 +897,7 @@
   "@voiceCallErrorHelp": {
     "description": "Guidance shown when the voice call encounters an error."
   },
-  "messageHintText": "Message or hold to speak...",
+  "messageHintText": "Message…",
   "@messageHintText": {
     "description": "Short placeholder text in the message input."
   },

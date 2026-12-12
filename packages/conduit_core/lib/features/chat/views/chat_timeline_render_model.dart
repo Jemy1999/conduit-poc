@@ -33,6 +33,10 @@ class ChatTimelineRenderModel {
   factory ChatTimelineRenderModel.fromMessages(
     List<ChatMessage> messages, {
     String duplicateReportScope = 'unscoped',
+
+    /// 会话级流式状态。传入后优先于单条历史消息残留的 isStreaming，
+    /// 使静止会话不会误判为 running；未传入时保持旧行为（测试与独立使用）。
+    bool? isStreaming,
   }) {
     final tailAssistantSourceIndex = _tailAssistantIndex(messages);
     final historyLength = tailAssistantSourceIndex ?? messages.length;
@@ -42,7 +46,10 @@ class ChatTimelineRenderModel {
     final tailAssistant = tailAssistantSourceIndex == null
         ? null
         : messages[tailAssistantSourceIndex];
-    final tailAssistantPhase = chatTurnPhaseForMessage(tailAssistant);
+    final tailAssistantPhase = chatTurnPhaseForMessage(
+      tailAssistant,
+      isStreaming: isStreaming,
+    );
     final footerHost = tailAssistant == null
         ? null
         : ChatTurnFooterHost(messageId: tailAssistant.id);

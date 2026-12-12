@@ -1188,31 +1188,53 @@ final class ShareViewController: UIViewController {
     return media
   }
 
-  private func openHostApp() {
-    guard !didOpenHostApp else { return }
+  /// 真·根因修复：`extensionContext.open(_:completionHandler:)` 是异步的。
+  /// 旧实现发出 open 后立即 `completeRequest`，系统随即终止扩展进程，
+  /// open 的 completion 与 responder 兜底都来不及执行——用户看到的就是
+  /// 「一闪而过、主 App 根本没被唤起」。因此把「结束扩展」交给打开动作的
+  /// 完成回调驱动，并加超时兜底，保证任何情况下扩展都会收尾。
+  ///
+  /// - parameter completion: 打开动作结束（成功、失败或超时）后在主线程回调。
+  private func openHostApp(completion: @escaping () -> Void = {}) {
+    let finishOnMain = {
+      if Thread.isMainThread {
+        completion()
+      } else {
+        DispatchQueue.main.async(execute: completion)
+      }
+    }
+    guard !didOpenHostApp else {
+      finishOnMain()
+      return
+    }
     didOpenHostApp = true
 
     loadIds()
     guard let url = URL(string: "\(shareSchemePrefix)-\(hostAppBundleIdentifier):share") else {
+      finishOnMain()
       return
     }
-    // 问题7：微信/WPS 的文档分享宿主里 extensionContext.open 可能静默失败。
+    // 微信/WPS 的文档分享宿主里 extensionContext.open 可能静默失败。
     // 传回调感知结果，失败后再走 responder 链的 openURL: 兜底；两条路都失败时
     // 载荷仍留在 App Group envelope 或剪贴板，主 App 下次启动会摄取。
+    // 关键：无论成功失败，都要等回调返回后才通知外层结束扩展。
     if let context = extensionContext,
        context.responds(to: sel_registerName("open:completionHandler:")) {
-      context.open(url) { [weak self] success in
-        guard !success else { return }
-        DispatchQueue.main.async { [weak self] in
-          self?.tryOpenURLViaResponder(url)
+      context.open(url) { success in
+        if !success {
+          DispatchQueue.main.async { [weak self] in
+            self?.tryOpenURLViaResponder(url)
+          }
         }
+        finishOnMain()
       }
       return
     }
     tryOpenURLViaResponder(url)
+    finishOnMain()
   }
 
-  /// 问题7：responder 链兜底回跳主 App（扩展进程里没有 UIApplication.shared）。
+  /// responder 链兜底回跳主 App（扩展进程里没有 UIApplication.shared）。
   private func tryOpenURLViaResponder(_ url: URL) {
     let selectorOpenURL = sel_registerName("openURL:")
     var responder: UIResponder? = self
@@ -1225,9 +1247,20 @@ final class ShareViewController: UIViewController {
     }
   }
 
+  /// 载荷落盘完成后唤起主 App，并在打开动作真正收尾后再结束扩展请求。
+  /// 超时兜底避免个别宿主既不回调 open、又不响应 responder 时扩展被挂起。
   private func redirectToHostApp() {
-    openHostApp()
-    extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
+    var didComplete = false
+    let completeOnce: () -> Void = { [weak self] in
+      guard !didComplete else { return }
+      didComplete = true
+      self?.completeExtensionRequest()
+    }
+    openHostApp(completion: completeOnce)
+    DispatchQueue.main.asyncAfter(
+      deadline: .now() + 3,
+      execute: completeOnce
+    )
   }
 
   private func recordImportError(_ message: String) {

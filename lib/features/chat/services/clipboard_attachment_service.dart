@@ -20,9 +20,21 @@ typedef PastedAttachmentRollback = Future<void> Function(
 
 const int maxPastedImageBytes = 20 * 1024 * 1024;
 const int _maxNativePasteBatchBytes = 60 * 1024 * 1024;
+/// 文档类原生粘贴（微信/WPS 拷贝的文件）单条体积上限，与
+/// `NativePasteDeliveryStore.allowedExtensions` 及 batch 上限保持一致。
+const int _maxNativePasteFileBytes = 60 * 1024 * 1024;
 const int _maxNativePasteItemCount = 4;
 const String _nativePasteStagingDirectoryName = 'conduit-native-paste';
 const String _nativePasteMarkerPrefix = '.conduit-native-paste-v2-';
+
+/// 原生粘贴可落地的全部扩展名：图片 + 微信/WPS 常见文档。
+/// 与 iOS `NativePasteDeliveryStore.allowedExtensions` 一一对应。
+const Set<String> _nativePasteAllowedExtensions = <String>{
+  '.bmp', '.gif', '.heic', '.heif', '.jpg', '.png', '.tiff', '.webp',
+  '.pdf', '.txt', '.text', '.md', '.csv', '.json', '.xml', '.rtf', '.log',
+  '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.pages', '.numbers', '.key', '.zip', '.dat',
+};
 
 final class PreparedNativePasteAttachments {
   const PreparedNativePasteAttachments._({
@@ -236,7 +248,11 @@ class ClipboardAttachmentService {
           return null;
         }
         final byteCount = File(resolvedItemPath).lengthSync();
-        if (byteCount <= 0 || byteCount > _maxImageBytes) return null;
+        // 图片维持 20MB 上限；文档（PDF/Office 等）按文件大小上限校验。
+        final itemLimit = isSupportedImageType(item.mimeType)
+            ? _maxImageBytes
+            : _maxNativePasteFileBytes;
+        if (byteCount <= 0 || byteCount > itemLimit) return null;
         aggregateBytes += byteCount;
         if (aggregateBytes > _maxNativePasteBatchBytes) return null;
 
@@ -346,7 +362,10 @@ class ClipboardAttachmentService {
         );
       }
       final byteCount = File(itemPath).lengthSync();
-      if (byteCount <= 0 || byteCount > _maxImageBytes) {
+      // 这里拿不到逐条 mime，统一用文档上限（含图片），过宽的赋值不会
+      // 放行超限图片：准备阶段 prepareNativePasteAttachments 已按 mime
+      // 用更严格的 _maxImageBytes 校验过一次。
+      if (byteCount <= 0 || byteCount > _maxNativePasteFileBytes) {
         throw FileSystemException(
           'Native paste item size changed before ownership transfer.',
           itemPath,
@@ -400,19 +419,14 @@ class ClipboardAttachmentService {
     final expectedExtension = mimeType == null
         ? null
         : _extensionForMimeType(mimeType);
-    if (mimeType != null && expectedExtension == null) return false;
-    final allowedExtensions = mimeType == null
-        ? const <String>{
-            '.bmp',
-            '.gif',
-            '.heic',
-            '.heif',
-            '.jpg',
-            '.png',
-            '.tiff',
-            '.webp',
-          }
-        : <String>{expectedExtension!};
+    // 图片必须 MIME 与扩展名严格一致；文档则用统一的文档扩展名白名单，
+    // 因为 Office/WPS 的 MIME 有一长串别名，无法逐一映射且扩展名由原生侧
+    // 依据文件真实 UTI 推导。两种情况都仍限制在本 bridge 自有的扩展名集合内。
+    final isImage = mimeType != null && isSupportedImageType(mimeType);
+    if (isImage && expectedExtension == null) return false;
+    final allowedExtensions = isImage
+        ? <String>{expectedExtension!}
+        : _nativePasteAllowedExtensions;
     for (final extension in allowedExtensions) {
       final suffix = '-paste$extension';
       if (!fileName.endsWith(suffix)) continue;
@@ -623,6 +637,36 @@ class ClipboardAttachmentService {
         return '.heic';
       case 'image/heif':
         return '.heif';
+      // 文档类（用于从 MIME 推导落地扩展名；原生侧同时以 UTI 为准）。
+      case 'application/pdf':
+        return '.pdf';
+      case 'text/plain':
+        return '.txt';
+      case 'text/markdown':
+        return '.md';
+      case 'text/csv':
+        return '.csv';
+      case 'application/json':
+        return '.json';
+      case 'application/xml':
+      case 'text/xml':
+        return '.xml';
+      case 'application/rtf':
+        return '.rtf';
+      case 'application/msword':
+        return '.doc';
+      case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+        return '.docx';
+      case 'application/vnd.ms-excel':
+        return '.xls';
+      case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+        return '.xlsx';
+      case 'application/vnd.ms-powerpoint':
+        return '.ppt';
+      case 'application/vnd.openxmlformats-officedocument.presentationml.presentation':
+        return '.pptx';
+      case 'application/zip':
+        return '.zip';
       default:
         return null;
     }

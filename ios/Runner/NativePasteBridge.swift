@@ -143,6 +143,11 @@ final class NativePasteDeliveryStore {
     static let markerPrefix = ".conduit-native-paste-v2-"
     static let allowedExtensions: Set<String> = [
         "bmp", "gif", "heic", "heif", "jpg", "png", "tiff", "webp",
+        // 文档类粘贴（微信/WPS「拷贝」后的 public.file-url / 具体文档 UTI）。
+        // 与 ClipboardAttachmentService 的扩展名/mime 映射保持一致。
+        "pdf", "txt", "text", "md", "csv", "json", "xml", "rtf", "log",
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+        "pages", "numbers", "key", "zip", "dat",
     ]
 
     let rootURL: URL
@@ -947,6 +952,14 @@ struct NativePasteImageDataItem {
 private enum NativePasteImageSource {
     case data(NativePasteImageDataItem)
     case provider(NSItemProvider)
+    /// 文档类粘贴：微信/WPS「拷贝」文件后剪贴板里的 `public.file-url`
+    /// 或具体文档 UTI。携带已解析好的加载类型、MIME 与落地扩展名。
+    case document(
+        NSItemProvider,
+        identifier: String,
+        mimeType: String,
+        fileExtension: String
+    )
 }
 
 func nativePasteValidatedImageTypeIdentifier(
@@ -990,6 +1003,40 @@ final class NativePasteBridge: NativePasteHostApi {
         (.heif, "image/heif", "heif"),
         (.bmp, "image/bmp", "bmp"),
     ]
+
+    /// 从 provider 注册的 UTI 中解析出能加载到真实文件字节的类型。
+    ///
+    /// 微信/WPS「拷贝」文件时通常同时声明 `public.file-url` 与具体文档 UTI。
+    /// 用具体 UTI 调 `loadFileRepresentation` 才能拿到内容；直接加载
+    /// `public.file-url` 只会得到一个写着临时路径的小 plist。
+    private static func documentRepresentation(
+        for provider: NSItemProvider
+    ) -> (identifier: String, mimeType: String, fileExtension: String)? {
+        // 具体文档类型优先：内容型、非图片、有可落地的扩展名。
+        for identifier in provider.registeredTypeIdentifiers {
+            guard let type = UTType(identifier),
+                  !type.isDynamic,
+                  type.conforms(to: .data),
+                  !type.conforms(to: .image),
+                  let fileExtension = type.preferredFilenameExtension,
+                  NativePasteDeliveryStore.allowedExtensions.contains(
+                    fileExtension.lowercased()
+                  )
+            else { continue }
+            return (
+                identifier,
+                type.preferredMIMEType ?? "application/octet-stream",
+                fileExtension.lowercased()
+            )
+        }
+        // 回退：`public.file-url`，由 stager 的 loadFile 走 security-scoped 读取。
+        if provider.hasItemConformingToTypeIdentifier(
+          UTType.fileURL.identifier
+        ) {
+            return (UTType.fileURL.identifier, "application/octet-stream", "dat")
+        }
+        return nil
+    }
 
     private static var didSwizzle = false
 
@@ -1146,7 +1193,7 @@ final class NativePasteBridge: NativePasteHostApi {
         )
         let pasteboard = UIPasteboard.general
         let directItems = Self.directImageDataItems(from: pasteboard)
-        let sources: [NativePasteImageSource]
+        var sources: [NativePasteImageSource]
         if directItems.isEmpty {
             sources = pasteboard.itemProviders.compactMap { provider in
                 guard Self.supportedTypes.contains(where: { supportedType in
@@ -1158,6 +1205,28 @@ final class NativePasteBridge: NativePasteHostApi {
             }
         } else {
             sources = directItems.map(NativePasteImageSource.data)
+        }
+        // 文档类粘贴：微信/WPS「拷贝」的文件不提供图片 representation，
+        // 原先会被上面的 supportedTypes 全部过滤掉。这里单独从 provider 的
+        // file-url / 具体文档 UTI 读取，作为同一批附件投递。
+        let imageProviderIds = Set(
+            sources.compactMap { source -> ObjectIdentifier? in
+                if case .provider(let provider) = source {
+                    return ObjectIdentifier(provider)
+                }
+                return nil
+            }
+        )
+        for provider in pasteboard.itemProviders {
+            guard !imageProviderIds.contains(ObjectIdentifier(provider)),
+                  let document = Self.documentRepresentation(for: provider)
+            else { continue }
+            sources.append(.document(
+                provider,
+                identifier: document.identifier,
+                mimeType: document.mimeType,
+                fileExtension: document.fileExtension
+            ))
         }
         Self.logger.debug(
             "Paste action found \(directItems.count) direct item(s) and \(sources.count - directItems.count) provider(s)"
@@ -1373,6 +1442,33 @@ final class NativePasteBridge: NativePasteHostApi {
                 ), staged.byteCount)
                 return
             }
+            // 文档 provider：用注册 UTI 加载真实字节。`public.file-url` 的 data
+            // representation 只是一个路径 plist，必须禁用后强制走文件表示。
+            if case .document(
+                let provider,
+                let identifier,
+                let mimeType,
+                let fileExtension
+            ) = source {
+                stageProvider(
+                    provider,
+                    typeIdentifier: identifier,
+                    fileExtension: fileExtension,
+                    deliveryId: deliveryId,
+                    maxBytes: maxBytes,
+                    allowDataRepresentation: identifier != UTType.fileURL.identifier
+                ) { stagedURL, byteCount in
+                    if let stagedURL, byteCount > 0 {
+                        didStage(PlatformNativePasteImageItem(
+                            mimeType: mimeType,
+                            filePath: stagedURL.path
+                        ), byteCount)
+                    } else {
+                        didStage(nil, 0)
+                    }
+                }
+                return
+            }
             guard case .provider(let provider) = source else {
                 didStage(nil, 0)
                 return
@@ -1386,7 +1482,7 @@ final class NativePasteBridge: NativePasteHostApi {
 
             stageProvider(
                 provider,
-                type: supportedType.type,
+                typeIdentifier: supportedType.type.identifier,
                 fileExtension: supportedType.fileExtension,
                 deliveryId: deliveryId,
                 maxBytes: maxBytes
@@ -1406,16 +1502,18 @@ final class NativePasteBridge: NativePasteHostApi {
 
     private func stageProvider(
         _ provider: NSItemProvider,
-        type: UTType,
+        typeIdentifier: String,
         fileExtension: String,
         deliveryId: String,
         maxBytes: Int64,
+        allowDataRepresentation: Bool = true,
         completion: @escaping (URL?, Int64) -> Void
     ) {
-        let typeIdentifier = type.identifier
         let stager = NativePasteProviderStager(
             stageData: { [weak self] data in
-                self?.writeDataToStaging(
+                // file-url 的 data representation 仅是路径 plist，不是文件字节。
+                guard allowDataRepresentation else { return nil }
+                return self?.writeDataToStaging(
                     data: data,
                     fileExtension: fileExtension,
                     deliveryId: deliveryId,
@@ -1578,6 +1676,11 @@ extension UIResponder {
                 UTType.bmp.identifier,
                 UTType.text.identifier,
                 UTType.plainText.identifier,
+                // 文档类粘贴（微信/WPS「拷贝」文件）：缺少这些类型时，
+                // 系统粘贴配置会在到达 swizzled paste 之前就丢弃文件载荷。
+                UTType.fileURL.identifier,
+                UTType.data.identifier,
+                UTType.pdf.identifier,
             ])
         }
         set {
