@@ -9,8 +9,9 @@ import 'package:pdfrx/pdfrx.dart';
 
 import '../../../l10n/app_localizations.dart';
 import '../../../shared/theme/theme_extensions.dart';
-import '../../../shared/utils/raster_media_policy.dart';
+import '../../../shared/services/raster_media_policy.dart';
 import '../../../shared/utils/utf16_sanitizer.dart';
+import '../../../shared/widgets/conduit_components.dart';
 import '../../../shared/widgets/markdown/renderer/conduit_markdown_widget.dart';
 
 /// 统一文件预览渲染器。
