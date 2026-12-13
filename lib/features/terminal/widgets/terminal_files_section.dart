@@ -876,7 +876,7 @@ Future<void> showTerminalFilePreview(
   // v4.4.12：Flutter 降级预览改全屏路由。push 前置预览态，期间 coordinator
   // 跳过目录刷新；pop 返回后清除，保证返回不刷新且标志不泄漏。
   final previewContainer = ProviderScope.containerOf(context, listen: false);
-  previewContainer.read(terminalPreviewActiveProvider.notifier).state = true;
+  previewContainer.read(terminalPreviewActiveProvider.notifier).setActive(true);
 
   final route = PageRouteBuilder<void>(
     fullscreenDialog: true,
@@ -901,6 +901,8 @@ Future<void> showTerminalFilePreview(
   try {
     await navigator.push(route);
   } finally {
-    previewContainer.read(terminalPreviewActiveProvider.notifier).state = false;
+    previewContainer
+        .read(terminalPreviewActiveProvider.notifier)
+        .setActive(false);
   }
 }

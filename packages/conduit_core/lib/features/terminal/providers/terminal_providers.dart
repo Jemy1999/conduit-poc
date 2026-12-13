@@ -27,7 +27,18 @@ typedef TerminalChannelConnector = WebSocketChannel Function(
 /// 全屏预览 push 前置 true、pop 后置 false；[TerminalCoordinator] 的目录
 /// 刷新入口读到 true 时跳过本次刷新，避免从预览返回后目录列表被重载、
 /// 滚动位置丢失。用户主动下拉刷新不受此标志影响（走独立入口）。
-final terminalPreviewActiveProvider = StateProvider<bool>((ref) => false);
+final terminalPreviewActiveProvider =
+    NotifierProvider<_TerminalPreviewActiveNotifier, bool>(
+  _TerminalPreviewActiveNotifier.new,
+);
+
+class _TerminalPreviewActiveNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  /// 显式写入预览态，避免外部直接改 [state]。
+  void setActive(bool value) => state = value;
+}
 
 final terminalServiceProvider = Provider<TerminalService?>((ref) {
   final api = ref.watch(apiServiceProvider);
