@@ -1,25 +1,19 @@
 import 'dart:typed_data';
 
-/// 致学超脑AI · 情感语音（小智）接入点。
+/// 致学超脑AI · 情感语音接入点（历史兼容接口）。
 ///
-/// 目标：默认使用 Edge TTS 的 zh-CN-YunxiNeural（小智·男声）与
-/// zh-CN-XiaoxiaoNeural（晓晓·女声），免费免密钥、接近真人；失败或无网
-/// 时由现有本机 TTS / Server TTS 兜底，保证始终有声音。
-///
-/// 当前为接入点预留：返回 `null` 表示尚未配置，调用方继续走既有链路，
-/// 不影响编译与现有播放队列。
+/// 具体音色 ID、展示名与默认音色统一定义在 App 层的
+/// `lib/features/chat/services/edge_voice_catalog.dart`，本文件不再保存任何
+/// 硬编码音色 ID，避免与设置面板漂移。
 typedef SynthesizedSpeech = ({Uint8List bytes, String mimeType});
 
 abstract class EmotionalSpeechProvider {
-  /// 小智（云希·男声）
-  static const String xiaozhiVoice = 'zh-CN-YunxiNeural';
-  /// 晓晓（女声）
-  static const String xiaoxiaoVoice = 'zh-CN-XiaoxiaoNeural';
-
   /// 返回 null 表示本 provider 不处理，交给兜底链路。
+  ///
+  /// 调用方必须显式传入已解析的 shortName。
   Future<SynthesizedSpeech?> synthesize(
     String text, {
-    String voice = xiaozhiVoice,
+    required String voice,
     double speed = 1.0,
   });
 }

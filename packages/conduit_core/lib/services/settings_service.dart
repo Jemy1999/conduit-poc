@@ -505,7 +505,9 @@ class SettingsService {
       case 'device':
         return TtsEngine.device;
       default:
-        return TtsEngine.device;
+        // 致学超脑AI：新安装/未持久化用户默认使用内置神经语音。
+        // 老用户已持久化的 device 值仍按原值读取，不强制迁移。
+        return TtsEngine.server;
     }
   }
 
@@ -1089,7 +1091,7 @@ class AppSettings {
     this.ttsSpeed = 1.0,
     this.ttsPitch = 1.0,
     this.ttsVolume = 1.0,
-    this.ttsEngine = TtsEngine.device,
+    this.ttsEngine = TtsEngine.server,
     this.ttsServerVoiceId,
     this.ttsServerVoiceName,
     this.androidAssistantTrigger = AndroidAssistantTrigger.overlay,

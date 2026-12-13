@@ -28,6 +28,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart' show TextInput;
 import 'package:flutter/widgets.dart';
 
+import '../chat/services/edge_voice_catalog.dart';
 import '../../core/services/native_sheet_bridge.dart';
 import '../../core/services/native_sheet_hydration_service.dart';
 import '../../core/utils/current_localizations.dart';
@@ -1574,6 +1575,40 @@ class SettingsController {
       } else {
         await notifier.setTtsDeviceVoiceSelection(null, null);
       }
+      await _refreshNativeVoiceDetail();
+      return;
+    }
+
+    // 致学超脑AI：单一音色框完成引擎联动。本机使用系统 TTS；目录内其它项
+    // 统一切到内置神经语音，并保存 shortName 与展示名。
+    if (voiceKey == EdgeVoiceCatalog.localVoiceId) {
+      await notifier.setTtsDeviceVoiceSelection(null, null);
+      await notifier.setTtsEngineSelection(TtsEngine.device);
+      await _refreshNativeVoiceDetail();
+      return;
+    }
+
+    final catalogVoice = EdgeVoiceCatalog.findByShortName(voiceKey);
+    if (catalogVoice != null) {
+      // 晓晓温柔女声与主播女声共用同一 shortName；若原生选择事件带回展示名，
+      // 优先保留用户看到的展示名，否则回退目录第一条。
+      final normalizedFallback = fallbackDisplayName?.trim().toLowerCase();
+      EdgeVoice? chosenForDisplay;
+      if (normalizedFallback != null && normalizedFallback.isNotEmpty) {
+        for (final candidate in EdgeVoiceCatalog.neuralVoices) {
+          if (candidate.shortName == catalogVoice.shortName &&
+              candidate.displayName.toLowerCase() == normalizedFallback) {
+            chosenForDisplay = candidate;
+            break;
+          }
+        }
+      }
+      final displayVoice = chosenForDisplay ?? catalogVoice;
+      await notifier.setTtsEngineSelection(TtsEngine.server);
+      await notifier.setTtsServerVoiceSelection(
+        displayVoice.shortName,
+        displayVoice.displayName,
+      );
       await _refreshNativeVoiceDetail();
       return;
     }

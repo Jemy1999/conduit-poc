@@ -2,14 +2,12 @@ import 'dart:async' show unawaited;
 import 'dart:convert' show utf8;
 import 'dart:io' show Directory, File, Platform;
 
-import 'package:pdfrx/pdfrx.dart';
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../chat/services/native_image_viewer_bridge.dart'
     show NativeImageFile, NativeImageViewerBridge;
-import '../../../shared/services/raster_media_policy.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../shared/theme/theme_extensions.dart';
 import '../../../shared/utils/adaptive_glass.dart';
@@ -28,6 +26,7 @@ import '../controllers/terminal_browser_controller.dart'
 import '../controllers/terminal_coordinator.dart';
 import '../models/terminal_models.dart';
 import '../services/terminal_service.dart';
+import 'file_preview_content.dart';
 import 'terminal_section_components.dart';
 
 class TerminalFilesSection extends StatelessWidget {
@@ -148,9 +147,8 @@ class TerminalFilesSection extends StatelessWidget {
             tooltip: l10n.back,
             iosIcon: CupertinoIcons.arrow_up,
             materialIcon: Icons.arrow_upward_rounded,
-            onPressed: canGoUp
-                ? () => coordinator.navigateTo(parentPath)
-                : null,
+            onPressed:
+                canGoUp ? () => coordinator.navigateTo(parentPath) : null,
           ),
           const SizedBox(width: Spacing.sm),
           Expanded(
@@ -352,7 +350,7 @@ class TerminalFilesSection extends StatelessWidget {
   ) async {
     final initialDirectory =
         _userHomePathFromCurrent(operationContext.currentPath) ??
-        operationContext.currentPath;
+            operationContext.currentPath;
     final target = await ThemedDialogs.showCustom<String>(
       context: context,
       builder: (_) => _MoveEntryDialog(
@@ -614,7 +612,8 @@ class _MoveEntryDialogState extends State<_MoveEntryDialog> {
                   sanitizeUtf16(_directory),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: AppTypography.codeStyle.copyWith(color: theme.codeText),
+                  style:
+                      AppTypography.codeStyle.copyWith(color: theme.codeText),
                 ),
               ),
             ],
@@ -638,7 +637,8 @@ class _MoveEntryDialogState extends State<_MoveEntryDialog> {
               padding: const EdgeInsets.symmetric(vertical: Spacing.md),
               child: Text(
                 _error!,
-                style: AppTypography.bodyMediumStyle.copyWith(color: theme.error),
+                style:
+                    AppTypography.bodyMediumStyle.copyWith(color: theme.error),
               ),
             )
           else if (_directories.isEmpty)
@@ -660,12 +660,13 @@ class _MoveEntryDialogState extends State<_MoveEntryDialog> {
                 itemBuilder: (context, index) {
                   final directory = _directories[index];
                   return ListTile(
-                    leading: Icon(UiUtils.folderIcon, color: theme.textSecondary),
+                    leading:
+                        Icon(UiUtils.folderIcon, color: theme.textSecondary),
                     title: Text(sanitizeUtf16(directory.displayName)),
                     onTap: () {
                       setState(() => _directory = ensureTerminalDirectoryPath(
-                        directory.path,
-                      ));
+                            directory.path,
+                          ));
                       unawaited(_load());
                     },
                   );
@@ -677,7 +678,8 @@ class _MoveEntryDialogState extends State<_MoveEntryDialog> {
     );
     return ThemedDialogs.buildBase(
       context: context,
-      title: '${l10n.moveToFolder} · ${sanitizeUtf16(widget.entry.displayName)}',
+      title:
+          '${l10n.moveToFolder} · ${sanitizeUtf16(widget.entry.displayName)}',
       content: content,
       scrollable: true,
       actions: [
@@ -735,10 +737,35 @@ Future<bool> _presentEntryWithQuickLook({
 /// PDF/Word/Excel/图片等二进制格式一律不在白名单内，禁止文本转换导致格式丢失。
 bool _isTextPreviewFileName(String name) {
   const textExtensions = <String>[
-    '.txt', '.text', '.md', '.markdown', '.json', '.log', '.csv',
-    '.yaml', '.yml', '.xml', '.ini', '.cfg', '.conf', '.toml',
-    '.py', '.dart', '.js', '.jsx', '.ts', '.tsx', '.html', '.htm',
-    '.css', '.scss', '.sh', '.bash', '.sql', '.properties', '.env',
+    '.txt',
+    '.text',
+    '.md',
+    '.markdown',
+    '.json',
+    '.log',
+    '.csv',
+    '.yaml',
+    '.yml',
+    '.xml',
+    '.ini',
+    '.cfg',
+    '.conf',
+    '.toml',
+    '.py',
+    '.dart',
+    '.js',
+    '.jsx',
+    '.ts',
+    '.tsx',
+    '.html',
+    '.htm',
+    '.css',
+    '.scss',
+    '.sh',
+    '.bash',
+    '.sql',
+    '.properties',
+    '.env',
   ];
   final lower = name.toLowerCase();
   for (final ext in textExtensions) {
@@ -747,11 +774,20 @@ bool _isTextPreviewFileName(String name) {
   return false;
 }
 
+/// 致学超脑AI：HTML/Markdown 由应用内渲染器直接展示，跳过系统 QuickLook，
+/// 避免 QuickLook 不认识这些格式导致预览空白。
+bool _shouldSkipQuickLook(String name) {
+  final lower = name.toLowerCase();
+  return lower.endsWith('.html') ||
+      lower.endsWith('.htm') ||
+      lower.endsWith('.md') ||
+      lower.endsWith('.markdown');
+}
+
 /// 只保留文件名里的合法字符并保留扩展名，避免路径分隔符和双写扩展名。
 String _quickLookFileName(String displayName) {
-  final sanitized = displayName
-      .replaceAll(RegExp(r'[/\\:*?"<>|\x00-\x1F]'), '_')
-      .trim();
+  final sanitized =
+      displayName.replaceAll(RegExp(r'[/\\:*?"<>|\x00-\x1F]'), '_').trim();
   if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
     return 'preview';
   }
@@ -780,8 +816,11 @@ Future<void> showTerminalFilePreview(
 
   // 致学超脑AI：原始字节写成带正确扩展名的临时文件交给系统 QuickLook 全屏
   // 保真预览（PDF/Word/Excel/图片均可缩放、分页），绝不再转成 TXT。
+  // HTML/Markdown 直接走 Flutter 渲染器，跳过 QuickLook。
   // present 返回 false 时降级到下面的 Flutter 预览，绝不留空白。
-  if (useNativeViewer &&
+  final skipQuickLook = _shouldSkipQuickLook(entry.displayName);
+  if (!skipQuickLook &&
+      useNativeViewer &&
       preview.bytes != null &&
       preview.bytes!.isNotEmpty) {
     final shown = await _presentEntryWithQuickLook(
@@ -794,7 +833,8 @@ Future<void> showTerminalFilePreview(
 
   // 致学超脑AI：仅真正的文本文件（扩展名白名单）才允许降级写成 .txt；
   // PDF/Word/Excel/图片等二进制文件禁止走文本分支，宁可提示不可用。
-  if (useNativeViewer &&
+  if (!skipQuickLook &&
+      useNativeViewer &&
       (preview.bytes == null || preview.bytes!.isEmpty) &&
       _isTextPreviewFileName(entry.displayName)) {
     final text = preview.text;
@@ -838,7 +878,6 @@ Future<void> showTerminalFilePreview(
         context: dialogContext,
         title: sanitizeUtf16(entry.displayName),
         content: _terminalPreviewContent(
-          dialogContext,
           l10n,
           fallbackPreview,
           page: page,
@@ -865,81 +904,18 @@ Future<void> showTerminalFilePreview(
 }
 
 Widget _terminalPreviewContent(
-  BuildContext context,
   AppLocalizations l10n,
   TerminalFileReadResult preview, {
   int? page,
 }) {
-  final theme = context.conduitTheme;
-  if (preview.contentType.split(';').first == 'application/pdf' &&
-      preview.bytes != null) {
-    return SizedBox(
-      width: 520,
-      height: 360,
-      child: PdfViewer(
-        PdfDocumentRefData(
-          preview.bytes!,
-          sourceName: preview.fileName,
-          // A fresh read is a new file revision, even at the same server/path.
-          key: PdfDocumentRefKey(preview.fileName, [preview.bytes!]),
-        ),
-        initialPageNumber: page != null && page > 0 ? page : 1,
-        params: const PdfViewerParams(
-          buildContextMenu: AdaptiveDocumentSelectionMenu.pdf,
-        ),
-      ),
-    );
-  }
-  if (preview.isText) {
-    return SizedBox(
-      width: 520,
-      height: 360,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: theme.codeBackground,
-          borderRadius: BorderRadius.circular(AppBorderRadius.standard),
-          border: Border.all(color: theme.codeBorder),
-        ),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(Spacing.md),
-          child: SelectableText(
-            sanitizeUtf16(preview.text ?? ''),
-            magnifierConfiguration: nativeIosTextMagnifierConfiguration,
-            style: AppTypography.codeStyle.copyWith(color: theme.codeText),
-            contextMenuBuilder: AdaptiveTextSelectionMenu.editableText,
-          ),
-        ),
-      ),
-    );
-  }
-
-  if (preview.isImage && preview.bytes != null) {
-    final decodeTarget = RasterMediaPolicy.forBox(
-      context,
-      profile: RasterDecodeProfile.inline,
-      logicalWidth: 520,
-      logicalHeight: 360,
-    );
-    return SizedBox(
-      width: 520,
-      height: 360,
-      child: InteractiveViewer(
-        child: Image(
-          image: RasterMediaPolicy.resizeProvider(
-            MemoryImage(preview.bytes!),
-            decodeTarget,
-          ),
-          fit: BoxFit.contain,
-        ),
-      ),
-    );
-  }
-
-  return SizedBox(
-    width: 420,
-    child: Text(
-      l10n.terminalPreviewUnavailable,
-      style: AppTypography.bodyMediumStyle.copyWith(color: theme.textSecondary),
-    ),
+  // 致学超脑AI：终端与聊天附件共用同一个渲染器，扩展名分流统一收敛到
+  // FilePreviewContent；这里只负责传入终端读取结果。
+  return FilePreviewContent(
+    fileName: preview.fileName,
+    contentType: preview.contentType,
+    bytes: preview.bytes,
+    text: preview.text,
+    initialPage: page,
+    unavailableText: l10n.terminalPreviewUnavailable,
   );
 }

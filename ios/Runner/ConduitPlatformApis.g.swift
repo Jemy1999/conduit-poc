@@ -766,39 +766,45 @@ struct PlatformAppIntentResponse: Hashable, CustomStringConvertible {
 struct PlatformNativePasteImageItem: Hashable, CustomStringConvertible {
   var mimeType: String
   var filePath: String
+  // 剪贴板提供的真实显示名；物理 filePath 仍使用唯一 UUID，避免覆盖。
+  var suggestedName: String? = nil
 
 
   // swift-format-ignore: AlwaysUseLowerCamelCase
   static func fromList(_ pigeonVar_list: [Any?]) -> PlatformNativePasteImageItem? {
     let mimeType = pigeonVar_list[0] as! String
     let filePath = pigeonVar_list[1] as! String
+    let suggestedName: String? = nilOrValue(pigeonVar_list[2])
 
     return PlatformNativePasteImageItem(
       mimeType: mimeType,
-      filePath: filePath
+      filePath: filePath,
+      suggestedName: suggestedName
     )
   }
   func toList() -> [Any?] {
     return [
       mimeType,
       filePath,
+      suggestedName,
     ]
   }
   static func == (lhs: PlatformNativePasteImageItem, rhs: PlatformNativePasteImageItem) -> Bool {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return ConduitPlatformApisPigeonInternal.deepEquals(lhs.mimeType, rhs.mimeType) && ConduitPlatformApisPigeonInternal.deepEquals(lhs.filePath, rhs.filePath)
+    return ConduitPlatformApisPigeonInternal.deepEquals(lhs.mimeType, rhs.mimeType) && ConduitPlatformApisPigeonInternal.deepEquals(lhs.filePath, rhs.filePath) && ConduitPlatformApisPigeonInternal.deepEquals(lhs.suggestedName, rhs.suggestedName)
   }
 
   func hash(into hasher: inout Hasher) {
     hasher.combine("PlatformNativePasteImageItem")
     ConduitPlatformApisPigeonInternal.deepHash(value: mimeType, hasher: &hasher)
     ConduitPlatformApisPigeonInternal.deepHash(value: filePath, hasher: &hasher)
+    ConduitPlatformApisPigeonInternal.deepHash(value: suggestedName, hasher: &hasher)
   }
 
   public var description: String {
-    return "PlatformNativePasteImageItem(mimeType: \(String(describing: mimeType)), filePath: \(String(describing: filePath)))"
+    return "PlatformNativePasteImageItem(mimeType: \(String(describing: mimeType)), filePath: \(String(describing: filePath)), suggestedName: \(String(describing: suggestedName)))"
   }
 }
 

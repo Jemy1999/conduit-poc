@@ -4,39 +4,42 @@ import 'package:edge_tts/edge_tts.dart';
 
 import 'package:conduit_core/features/chat/server_speech/server_speech.dart';
 
-/// 致学超脑AI · 情感语音（小智）实现。
+import 'edge_voice_catalog.dart';
+
+/// Edge TTS 合成器签名。测试可注入假实现，避免依赖真实网络。
+typedef EdgeTtsSynthesizer = Future<Uint8List> Function({
+  required String text,
+  required String voice,
+  required String rate,
+});
+
+/// 致学超脑AI · 情感语音实现。
 ///
-/// 默认使用 Edge TTS 的免费 neural 语音（无需 API key，支持 Android/iOS）：
-/// - 小智（男声）：zh-CN-YunxiNeural
-/// - 小智·女声：zh-CN-XiaoxiaoNeural
-/// - 备选男声：zh-CN-YunjianNeural；备选女声：zh-CN-XiaoyiNeural
+/// 默认使用 Edge TTS 的免费 neural 语音（无需 API key，支持 Android/iOS），
+/// 音色目录见 [EdgeVoiceCatalog]。本 provider 是一个装饰器，[delegate] 可为 null：
+/// - Edge TTS 成功时直接返回 MP3；
+/// - Edge TTS 失败（无网、服务不可达、解析异常）时，有 delegate 则委托其合成；
+/// - delegate 也为 null 或不可合成时抛 [StateError]，由 TtsManager 回落本机 TTS。
 ///
-/// 本 provider 是一个装饰器，包装原有的 [ServerSpeechProvider]：朗读优先用
-/// Edge TTS 的 streaming MP3；当 Edge TTS 失败（无网、服务不可达、解析异常）
-/// 时，降级到被包装 provider（最终还会由 TtsManager 回落到本机 TTS），
-/// 保证"始终有声音"。转写（STT）始终委托给被包装 provider，走用户自己的
-/// 服务器，不额外收费。
+/// 转写（STT）始终委托给 [delegate]；delegate 为空时 [canTranscribe] 为 false，
+/// STT 仍走原有本机识别链路，不受本装饰器影响。
 class EmotionalServerSpeech implements ServerSpeechProvider {
-  EmotionalServerSpeech(this._delegate);
+  EmotionalServerSpeech(this._delegate, {EdgeTtsSynthesizer? synthesizer})
+    : _synthesizer = synthesizer ?? _synthesizeWithEdgeTts;
 
-  /// 小智（云希·男声）
-  static const String xiaozhiVoice = 'zh-CN-YunxiNeural';
-  /// 小智·女声（晓晓）
-  static const String xiaoxiaoVoice = 'zh-CN-XiaoxiaoNeural';
-  /// 备选男声（云健）
-  static const String yunjianVoice = 'zh-CN-YunjianNeural';
-  /// 备选女声（晓伊）
-  static const String xiaoyiVoice = 'zh-CN-XiaoyiNeural';
-
-  /// 所有可选音色（供 Audio 设置展示）。
-  static const List<String> voices = [
-    xiaozhiVoice,
-    xiaoxiaoVoice,
-    yunjianVoice,
-    xiaoyiVoice,
-  ];
-
+  /// 可空委托：仅用于 STT 与合成失败时的兜底。
   final ServerSpeechProvider? _delegate;
+
+  /// 实际发起 Edge TTS 请求的函数，便于测试注入。
+  final EdgeTtsSynthesizer _synthesizer;
+
+  /// 所有可选音色 ID（来自唯一事实源，供设置页兼容读取）。
+  static List<String> get voices => EdgeVoiceCatalog.neuralVoices
+      .map((voice) => voice.shortName)
+      .toList(growable: false);
+
+  /// 默认音色 ID（晓晓温柔女声）。
+  static String get defaultVoice => EdgeVoiceCatalog.defaultVoice.shortName;
 
   @override
   ServerSpeechSource get source => ServerSpeechSource.openWebUi;
@@ -59,7 +62,7 @@ class EmotionalServerSpeech implements ServerSpeechProvider {
   }) async {
     final delegate = _delegate;
     if (delegate == null || !delegate.canTranscribe) {
-      throw StateError('Server transcription is not available');
+      throw StateError('Server speech transcription is not available.');
     }
     return delegate.transcribe(
       audio,
@@ -75,23 +78,25 @@ class EmotionalServerSpeech implements ServerSpeechProvider {
     String? preferredVoice,
     double? speed,
   }) async {
-    final voice = _resolveVoice(preferredVoice);
+    final voice = resolveVoice(preferredVoice);
     final rate = _rateFromSpeed(speed);
-    try {
-      final tts = Communicate(
-        text: text,
-        voice: voice,
-        rate: rate,
-        pitch: '+0Hz',
-        volume: '+0%',
-      );
-      final bytes = await tts.toBytes();
-      if (bytes.isNotEmpty) {
-        return (bytes: bytes, mimeType: 'audio/mpeg');
+
+    // 本机是哨兵 ID：不交给 Edge TTS，直接走委托或让 TtsManager 回落本机。
+    if (voice != EdgeVoiceCatalog.localVoiceId) {
+      try {
+        final bytes = await _synthesizer(
+          text: text,
+          voice: voice,
+          rate: rate,
+        );
+        if (bytes.isNotEmpty) {
+          return (bytes: bytes, mimeType: 'audio/mpeg');
+        }
+      } catch (_) {
+        // Edge TTS 失败：降级到委托，最终由 TtsManager 回落本机 TTS。
       }
-    } catch (_) {
-      // Edge TTS 失败：降级到被包装 provider，再由 TtsManager 回落本机 TTS。
     }
+
     final delegate = _delegate;
     if (delegate != null && delegate.canSynthesize) {
       return delegate.synthesize(
@@ -103,21 +108,26 @@ class EmotionalServerSpeech implements ServerSpeechProvider {
     throw StateError('No speech provider available for synthesis');
   }
 
-  /// 把 UI 里的音色名映射到 Edge 的 shortName；未知值回退到小智。
-  String _resolveVoice(String? preferred) {
-    if (preferred == null || preferred.isEmpty) return xiaozhiVoice;
-    if (voices.contains(preferred)) return preferred;
-    switch (preferred) {
-      case '小智':
-      case 'xiaozhi':
-        return xiaozhiVoice;
-      case '小智·女声':
-      case '晓晓':
-      case 'xiaoxiao':
-        return xiaoxiaoVoice;
-      default:
-        return xiaozhiVoice;
-    }
+  /// 把展示名、别名或 shortName 解析为 Edge shortName。
+  ///
+  /// 公开给测试使用；运行时仍由 [synthesize] 内部调用。未知值回退晓晓。
+  String resolveVoice(String? preferred) =>
+      EdgeVoiceCatalog.resolveAlias(preferred);
+
+  /// 使用 edge_tts 包实际合成音频。
+  static Future<Uint8List> _synthesizeWithEdgeTts({
+    required String text,
+    required String voice,
+    required String rate,
+  }) async {
+    final tts = Communicate(
+      text: text,
+      voice: voice,
+      rate: rate,
+      pitch: '+0Hz',
+      volume: '+0%',
+    );
+    return tts.toBytes();
   }
 
   /// 把 0.5~2.0 的倍速映射成 Edge TTS 的 rate 字符串。

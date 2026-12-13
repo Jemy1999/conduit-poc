@@ -13,6 +13,7 @@ import 'dart:io' show File, Platform;
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit_core/features/hermes/models/hermes_files_rule.dart';
 
+import '../../terminal/widgets/file_preview_content.dart';
 import '../services/file_attachment_service.dart';
 import '../../../platform/share_receiver_service.dart';
 import '../../../core/services/media_upload_controller.dart';
@@ -49,8 +50,8 @@ class FileAttachmentWidget extends ConsumerWidget {
     final importStatus = ref.watch(sharedAttachmentImportStatusProvider);
     final placeholderCount = importStatus.hasPlaceholders
         ? (importStatus.expectedFileCount - attachedFiles.length)
-              .clamp(0, importStatus.expectedFileCount)
-              .toInt()
+            .clamp(0, importStatus.expectedFileCount)
+            .toInt()
         : 0;
 
     if (attachedFiles.isEmpty && placeholderCount == 0) {
@@ -104,73 +105,89 @@ class _FileAttachmentCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final bool canPreview = _canPreviewImage();
+    final bool canPreview = _canPreviewAttachment();
     final Widget removeButton = _buildRemoveButton(context, ref);
 
-    return Container(
-      width: _fileAttachmentCardWidth,
-      padding: const EdgeInsets.all(Spacing.sm),
-      decoration: BoxDecoration(
-        color: context.conduitTheme.cardBackground,
-        borderRadius: BorderRadius.circular(AppBorderRadius.small),
-        border: Border.all(
-          color: _getBorderColor(fileState.status, context),
-          width: BorderWidth.standard,
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: canPreview
+          ? () {
+              // 本地附件统一复用文件预览渲染器；远程附件仍需先下载。
+              unawaited(
+                showLocalFilePreview(
+                  context,
+                  filePath: fileState.file.path,
+                  displayName: fileState.fileName,
+                ),
+              );
+            }
+          : null,
+      child: Container(
+        width: _fileAttachmentCardWidth,
+        padding: const EdgeInsets.all(Spacing.sm),
+        decoration: BoxDecoration(
+          color: context.conduitTheme.cardBackground,
+          borderRadius: BorderRadius.circular(AppBorderRadius.small),
+          border: Border.all(
+            color: _getBorderColor(fileState.status, context),
+            width: BorderWidth.standard,
+          ),
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (canPreview) ...[
-            _buildImagePreview(context, removeButton),
-            const SizedBox(height: Spacing.sm),
-          ] else ...[
-            Row(
-              children: [
-                _buildStatusIcon(context),
-                const Spacer(),
-                removeButton,
-              ],
-            ),
-            const SizedBox(height: Spacing.xs),
-          ],
-          Text(
-            fileState.fileName,
-            style: AppTypography.labelMediumStyle.copyWith(
-              color: context.conduitTheme.textPrimary,
-              fontWeight: FontWeight.w500,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: Spacing.xs),
-          Text(
-            LocaleDisplayFormatters.bytes(context, fileState.fileSize),
-            style: AppTypography.labelSmallStyle.copyWith(
-              color: context.conduitTheme.textSecondary.withValues(alpha: 0.6),
-            ),
-          ),
-          if (fileState.status == FileUploadStatus.uploading) ...[
-            const SizedBox(height: Spacing.xs),
-            _buildProgressBar(context),
-          ],
-          if (fileState.status == FileUploadStatus.failed) ...[
-            const SizedBox(height: Spacing.xs),
-            Text(
-              // A share, a shortcut or a retry refused for Hermes here.
-              fileState.error == kHermesFilesOnlyInHermesChatsMessage
-                  ? AppLocalizations.of(context)!.hermesFilesOnlyInHermesChats
-                  : fileState.error?.trim().isNotEmpty == true
-                  ? fileState.error!.trim()
-                  : 'Upload failed',
-              style: AppTypography.labelSmallStyle.copyWith(
-                color: context.conduitTheme.error,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (_isImageAttachment()) ...[
+              _buildImagePreview(context, removeButton),
+              const SizedBox(height: Spacing.sm),
+            ] else ...[
+              Row(
+                children: [
+                  _buildStatusIcon(context),
+                  const Spacer(),
+                  removeButton,
+                ],
               ),
-              maxLines: 2,
+              const SizedBox(height: Spacing.xs),
+            ],
+            Text(
+              fileState.fileName,
+              style: AppTypography.labelMediumStyle.copyWith(
+                color: context.conduitTheme.textPrimary,
+                fontWeight: FontWeight.w500,
+              ),
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
+            const SizedBox(height: Spacing.xs),
+            Text(
+              LocaleDisplayFormatters.bytes(context, fileState.fileSize),
+              style: AppTypography.labelSmallStyle.copyWith(
+                color:
+                    context.conduitTheme.textSecondary.withValues(alpha: 0.6),
+              ),
+            ),
+            if (fileState.status == FileUploadStatus.uploading) ...[
+              const SizedBox(height: Spacing.xs),
+              _buildProgressBar(context),
+            ],
+            if (fileState.status == FileUploadStatus.failed) ...[
+              const SizedBox(height: Spacing.xs),
+              Text(
+                // A share, a shortcut or a retry refused for Hermes here.
+                fileState.error == kHermesFilesOnlyInHermesChatsMessage
+                    ? AppLocalizations.of(context)!.hermesFilesOnlyInHermesChats
+                    : fileState.error?.trim().isNotEmpty == true
+                        ? fileState.error!.trim()
+                        : 'Upload failed',
+                style: AppTypography.labelSmallStyle.copyWith(
+                  color: context.conduitTheme.error,
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -213,8 +230,8 @@ class _FileAttachmentCard extends ConsumerWidget {
   }
 
   Widget _buildRemoveButton(BuildContext context, WidgetRef ref) {
-    final String tooltip = MaterialLocalizations.of(context)
-        .deleteButtonTooltip;
+    final String tooltip =
+        MaterialLocalizations.of(context).deleteButtonTooltip;
     return AdaptiveTooltip(
       message: tooltip,
       child: Semantics(
@@ -256,16 +273,16 @@ class _FileAttachmentCard extends ConsumerWidget {
           .read(mediaUploadControllerProvider)
           .removeAttachment(fileState.file.path)
           .catchError((Object error, StackTrace stackTrace) {
-            DebugLogger.error(
-              'cancel-upload-failed',
-              scope: 'chat/attachment',
-              stackTrace: stackTrace,
-              data: {
-                'fileName': fileState.fileName,
-                'errorType': error.runtimeType.toString(),
-              },
-            );
-          }),
+        DebugLogger.error(
+          'cancel-upload-failed',
+          scope: 'chat/attachment',
+          stackTrace: stackTrace,
+          data: {
+            'fileName': fileState.fileName,
+            'errorType': error.runtimeType.toString(),
+          },
+        );
+      }),
     );
   }
 
@@ -298,7 +315,21 @@ class _FileAttachmentCard extends ConsumerWidget {
     }
   }
 
+  /// 本地附件是否可点击预览。图片、PDF、HTML/Markdown 与纯文本均支持。
   bool _canPreviewImage() {
+    if (fileState.isRemote) {
+      return false;
+    }
+    if (fileState.isImage == true) {
+      return true;
+    }
+    return canPreviewFileName(fileState.fileName);
+  }
+
+  bool _canPreviewAttachment() => _canPreviewImage();
+
+  /// 只有图片才使用缩略图卡片；其它可预览格式保留文件图标与名称。
+  bool _isImageAttachment() {
     if (fileState.isRemote) {
       return false;
     }

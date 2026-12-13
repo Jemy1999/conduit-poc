@@ -958,7 +958,8 @@ private enum NativePasteImageSource {
         NSItemProvider,
         identifier: String,
         mimeType: String,
-        fileExtension: String
+        fileExtension: String,
+        suggestedName: String?
     )
 }
 
@@ -1004,14 +1005,41 @@ final class NativePasteBridge: NativePasteHostApi {
         (.bmp, "image/bmp", "bmp"),
     ]
 
+    /// 清洗剪贴板提供的真实文件名。保留中文等 Unicode 字符，只去掉路径
+    /// 分隔符、控制字符与文件系统敏感字符；必要时补齐真实扩展名。
+    private static func sanitizedSuggestedName(
+        _ raw: String?,
+        fileExtension: String
+    ) -> String? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var name = (trimmed as NSString).lastPathComponent
+        let invalid = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
+        name = name.components(separatedBy: invalid).joined(separator: "_")
+        guard !name.isEmpty else { return nil }
+        if !name.lowercased().hasSuffix(".\(fileExtension.lowercased())") {
+            name = "\(name).\(fileExtension.lowercased())"
+        }
+        return name
+    }
+
     /// 从 provider 注册的 UTI 中解析出能加载到真实文件字节的类型。
     ///
     /// 微信/WPS「拷贝」文件时通常同时声明 `public.file-url` 与具体文档 UTI。
     /// 用具体 UTI 调 `loadFileRepresentation` 才能拿到内容；直接加载
     /// `public.file-url` 只会得到一个写着临时路径的小 plist。
+    /// 同时读取 `provider.suggestedName` 作为真实展示名，物理落地名仍由
+    /// `stagingURL` 用 UUID 生成，确保多次粘贴不覆盖。
     private static func documentRepresentation(
         for provider: NSItemProvider
-    ) -> (identifier: String, mimeType: String, fileExtension: String)? {
+    ) -> (
+        identifier: String,
+        mimeType: String,
+        fileExtension: String,
+        suggestedName: String?
+    )? {
         // 具体文档类型优先：内容型、非图片、有可落地的扩展名。
         for identifier in provider.registeredTypeIdentifiers {
             guard let type = UTType(identifier),
@@ -1026,14 +1054,23 @@ final class NativePasteBridge: NativePasteHostApi {
             return (
                 identifier,
                 type.preferredMIMEType ?? "application/octet-stream",
-                fileExtension.lowercased()
+                fileExtension.lowercased(),
+                sanitizedSuggestedName(
+                    provider.suggestedName,
+                    fileExtension: fileExtension.lowercased()
+                )
             )
         }
         // 回退：`public.file-url`，由 stager 的 loadFile 走 security-scoped 读取。
         if provider.hasItemConformingToTypeIdentifier(
           UTType.fileURL.identifier
         ) {
-            return (UTType.fileURL.identifier, "application/octet-stream", "dat")
+            return (
+                UTType.fileURL.identifier,
+                "application/octet-stream",
+                "dat",
+                sanitizedSuggestedName(provider.suggestedName, fileExtension: "dat")
+            )
         }
         return nil
     }
@@ -1225,7 +1262,8 @@ final class NativePasteBridge: NativePasteHostApi {
                 provider,
                 identifier: document.identifier,
                 mimeType: document.mimeType,
-                fileExtension: document.fileExtension
+                fileExtension: document.fileExtension,
+                suggestedName: document.suggestedName
             ))
         }
         Self.logger.debug(
@@ -1448,7 +1486,8 @@ final class NativePasteBridge: NativePasteHostApi {
                 let provider,
                 let identifier,
                 let mimeType,
-                let fileExtension
+                let fileExtension,
+                let suggestedName
             ) = source {
                 stageProvider(
                     provider,
@@ -1456,12 +1495,14 @@ final class NativePasteBridge: NativePasteHostApi {
                     fileExtension: fileExtension,
                     deliveryId: deliveryId,
                     maxBytes: maxBytes,
+                    suggestedName: suggestedName,
                     allowDataRepresentation: identifier != UTType.fileURL.identifier
-                ) { stagedURL, byteCount in
+                ) { stagedURL, byteCount, displayName in
                     if let stagedURL, byteCount > 0 {
                         didStage(PlatformNativePasteImageItem(
                             mimeType: mimeType,
-                            filePath: stagedURL.path
+                            filePath: stagedURL.path,
+                            suggestedName: displayName
                         ), byteCount)
                     } else {
                         didStage(nil, 0)
@@ -1485,12 +1526,17 @@ final class NativePasteBridge: NativePasteHostApi {
                 typeIdentifier: supportedType.type.identifier,
                 fileExtension: supportedType.fileExtension,
                 deliveryId: deliveryId,
-                maxBytes: maxBytes
-            ) { stagedURL, byteCount in
+                maxBytes: maxBytes,
+                suggestedName: Self.sanitizedSuggestedName(
+                    provider.suggestedName,
+                    fileExtension: supportedType.fileExtension
+                )
+            ) { stagedURL, byteCount, displayName in
                 if let stagedURL, byteCount > 0 {
                     didStage(PlatformNativePasteImageItem(
                         mimeType: supportedType.mimeType,
-                        filePath: stagedURL.path
+                        filePath: stagedURL.path,
+                        suggestedName: displayName
                     ), byteCount)
                 } else {
                     didStage(nil, 0)
@@ -1506,9 +1552,16 @@ final class NativePasteBridge: NativePasteHostApi {
         fileExtension: String,
         deliveryId: String,
         maxBytes: Int64,
+        suggestedName: String? = nil,
         allowDataRepresentation: Bool = true,
-        completion: @escaping (URL?, Int64) -> Void
+        completion: @escaping (URL?, Int64, String?) -> Void
     ) {
+        // 真实展示名优先取 provider.suggestedName；缺失时在文件表示回调里
+        // 取 fileURL.lastPathComponent。物理落地名仍由 stagingURL 的 UUID 生成。
+        var resolvedDisplayName = suggestedName ?? Self.sanitizedSuggestedName(
+            provider.suggestedName,
+            fileExtension: fileExtension
+        )
         let stager = NativePasteProviderStager(
             stageData: { [weak self] data in
                 // file-url 的 data representation 仅是路径 plist，不是文件字节。
@@ -1521,7 +1574,13 @@ final class NativePasteBridge: NativePasteHostApi {
                 )
             },
             stageFile: { [weak self] sourceURL in
-                self?.copyToStaging(
+                if resolvedDisplayName == nil {
+                    resolvedDisplayName = Self.sanitizedSuggestedName(
+                        sourceURL.lastPathComponent,
+                        fileExtension: fileExtension
+                    )
+                }
+                return self?.copyToStaging(
                     sourceURL: sourceURL,
                     fileExtension: fileExtension,
                     deliveryId: deliveryId,
@@ -1530,6 +1589,12 @@ final class NativePasteBridge: NativePasteHostApi {
             },
             stageInPlaceFile: { [weak self] sourceURL in
                 guard let self else { return nil }
+                if resolvedDisplayName == nil {
+                    resolvedDisplayName = Self.sanitizedSuggestedName(
+                        sourceURL.lastPathComponent,
+                        fileExtension: fileExtension
+                    )
+                }
                 return withCoordinatedNativePasteRead(
                     at: sourceURL,
                     { coordinatedURL in
@@ -1553,7 +1618,7 @@ final class NativePasteBridge: NativePasteHostApi {
                 Self.logger.debug(
                     "Provider staging result: file=\(stagedURL != nil); bytes=\(byteCount)"
                 )
-                completion(stagedURL, byteCount)
+                completion(stagedURL, byteCount, resolvedDisplayName)
             }
         )
     }

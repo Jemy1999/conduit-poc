@@ -27,6 +27,18 @@ const int _maxNativePasteItemCount = 4;
 const String _nativePasteStagingDirectoryName = 'conduit-native-paste';
 const String _nativePasteMarkerPrefix = '.conduit-native-paste-v2-';
 
+/// 清洗附件真实显示名：保留中文等 Unicode 字母/数字，仅把路径分隔符、
+/// 空格等不支持字符替换为下划线。物理文件名不包含在本函数结果中。
+String _cleanAttachmentDisplayName(String? name, {required String fallback}) {
+  final raw = name?.trim() ?? '';
+  if (raw.isEmpty) return fallback;
+  final cleaned = raw.replaceAll(
+    RegExp(r'[^\p{L}\p{N}_.-]', unicode: true),
+    '_',
+  );
+  return cleaned.isEmpty ? fallback : cleaned;
+}
+
 /// 原生粘贴可落地的全部扩展名：图片 + 微信/WPS 常见文档。
 /// 与 iOS `NativePasteDeliveryStore.allowedExtensions` 一一对应。
 const Set<String> _nativePasteAllowedExtensions = <String>{
@@ -257,10 +269,17 @@ class ClipboardAttachmentService {
         if (aggregateBytes > _maxNativePasteBatchBytes) return null;
 
         itemPaths.add(resolvedItemPath);
+        // 物理路径继续使用原生侧 UUID 唯一名；显示名使用清洗后的真实名，
+        // 避免微信/WPS 粘贴后显示成一串时间戳编号。
+        final extension = path.extension(resolvedItemPath);
+        final displayName = _cleanAttachmentDisplayName(
+          item.suggestedName,
+          fallback: '粘贴文件$extension',
+        );
         attachments.add(
           LocalAttachment(
             file: File(resolvedItemPath),
-            displayName: path.basename(resolvedItemPath),
+            displayName: displayName,
           ),
         );
       }
@@ -501,9 +520,11 @@ class ClipboardAttachmentService {
       // can contain multiple same-format images in the same clock tick; using
       // only a seconds-resolution timestamp silently overwrote earlier items.
       final tempDir = await _temporaryDirectory();
+      // 物理名保留时间戳与 sequence，确保同一时钟周期内多次粘贴不覆盖；
+      // 正则改为 Unicode 感知，中文/日文/韩文等真实文件名不再被下划线吞掉。
       final stem = path
           .basenameWithoutExtension(fileName)
-          .replaceAll(RegExp(r'[^A-Za-z0-9_.-]'), '_');
+          .replaceAll(RegExp(r'[^\p{L}\p{N}_.-]', unicode: true), '_');
       final sequence = _fileSequence++;
       final uniqueName =
           '${stem}_${DateTime.now().microsecondsSinceEpoch}_$sequence$extension';
@@ -513,7 +534,15 @@ class ClipboardAttachmentService {
       await stagedFile.create(exclusive: true);
       await stagedFile.writeAsBytes(imageData, flush: true);
 
-      return LocalAttachment(file: stagedFile, displayName: uniqueName);
+      // 显示名不包含时间戳/sequence；无真实建议名时给出可读的兜底名，
+      // 而不是把带时间戳的物理 uniqueName 暴露给用户。
+      final hasSuggestedName =
+          suggestedFileName != null && suggestedFileName.trim().isNotEmpty;
+      final displayName = _cleanAttachmentDisplayName(
+        hasSuggestedName ? fileName : '粘贴图片$extension',
+        fallback: '粘贴图片$extension',
+      );
+      return LocalAttachment(file: stagedFile, displayName: displayName);
     } catch (error, stackTrace) {
       try {
         if (stagedFile != null && await stagedFile.exists()) {
@@ -537,6 +566,7 @@ class ClipboardAttachmentService {
   Future<LocalAttachment?> createAttachmentFromStagedFile({
     required String filePath,
     required String mimeType,
+    String? suggestedName,
   }) async {
     try {
       final temporaryDirectory = await _temporaryDirectory();
@@ -597,9 +627,13 @@ class ClipboardAttachmentService {
         } catch (_) {}
         return null;
       }
+      final extension = path.extension(stagedFile.path);
       return LocalAttachment(
         file: stagedFile,
-        displayName: path.basename(stagedFile.path),
+        displayName: _cleanAttachmentDisplayName(
+          suggestedName,
+          fallback: '粘贴文件$extension',
+        ),
       );
     } catch (error, stackTrace) {
       DebugLogger.error(

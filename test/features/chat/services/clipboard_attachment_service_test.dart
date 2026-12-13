@@ -6,6 +6,7 @@ import 'package:conduit/features/chat/services/clipboard_attachment_service.dart
 import 'package:conduit/features/chat/services/file_attachment_service.dart';
 import 'package:conduit/features/chat/services/ios_native_paste_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as path;
 
 const _deliveryId = '123e4567-e89b-12d3-a456-426614174000';
 const _otherDeliveryId = '987e6543-e21b-12d3-a456-426614174000';
@@ -203,6 +204,29 @@ void main() {
     check(accepted).isNotNull();
     check(rejected).isNull();
     check(await outsideFile.exists()).isTrue();
+  });
+
+  test('清洗后的真实文件名保留中文且不带物理唯一后缀', () async {
+    final stagingDirectory = Directory(
+      '${temporaryDirectory.path}${Platform.pathSeparator}conduit-native-paste',
+    );
+    await stagingDirectory.create();
+    final stagedFile = File(
+      '${stagingDirectory.path}${Platform.pathSeparator}${_deliveryId}-abc-paste.pdf',
+    );
+    await stagedFile.writeAsBytes([1, 2, 3]);
+
+    final attachment = await service.createAttachmentFromStagedFile(
+      filePath: stagedFile.path,
+      mimeType: 'application/pdf',
+      suggestedName: '项目 合同.pdf',
+    );
+
+    check(attachment).isNotNull();
+    check(attachment!.displayName).equals('项目_合同.pdf');
+    check(path.basename(attachment.file.path)).equals(
+      '${_deliveryId}-abc-paste.pdf',
+    );
   });
 
   test('rejects a staging-file symlink that escapes its owner', () async {

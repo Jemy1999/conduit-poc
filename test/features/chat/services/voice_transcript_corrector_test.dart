@@ -44,6 +44,29 @@ void main() {
       expect(corrector.correct('罚宽和付宽'), '罚款和付款');
     });
 
+    test('多音字语境固定搭配按整词纠正', () {
+      expect(corrector.correct('请查收银航卡和行叶报告'), '请查收银行卡和行业报告');
+      expect(corrector.correct('重要单位换算完成'), '重量单位换算完成');
+      expect(corrector.correct('物体重要为三千克'), '物体重量为三千克');
+      expect(corrector.correct('去中庆出差'), '去重庆出差');
+      expect(corrector.correct('长渡和音月、快月'), '长度和音乐、快乐');
+      expect(corrector.correct('出插与差比要分清'), '出差与差别要分清');
+      expect(corrector.correct('招重说明，别招急'), '着重说明，别着急');
+    });
+
+    test('多音字规则不误伤正常语境', () {
+      const List<String> normalTexts = <String>[
+        '这是一场重要会议，请重点关注。',
+        '银行柜员解释了行业政策。',
+        '重庆的火锅很有名。',
+        '他出差前检查了差别清单。',
+        '音乐带来快乐，长度适中。',
+      ];
+      for (final String text in normalTexts) {
+        expect(corrector.correct(text), text);
+      }
+    });
+
     test('歧义词不被误改（登陆/其它/在次日/金额大写圆等）', () {
       const List<String> ambiguousTexts = <String>[
         '登陆月球、登陆火星、登陆舰、登陆艇、两栖登陆作战',
@@ -77,6 +100,9 @@ void main() {
         '一如继往 迫不急待 帐款 做为',
         '帐号做为安照，定单以经',
         '签定合同，违约斤按条宽赔付，人命币五万圆整',
+        '请查收银航卡和行叶报告，重要单位换算完成',
+        '去中庆出差，长渡和音月、快月都要记录',
+        '出插与差比要分清，招重说明别招急',
         '你好，这份合同的付款条款我已经看过了。',
         '登陆月球、在次日上午、人民币伍万圆整',
       ];

@@ -28,6 +28,7 @@ import 'package:conduit_core/providers/app_providers.dart'
 
 import '../../features/hermes/widgets/hermes_connection_switcher.dart'
     show hermesConnectionSummary;
+import '../../features/chat/services/edge_voice_catalog.dart';
 import 'package:conduit_core/features/push/models/push_status.dart';
 import 'package:conduit_core/features/push/models/push_target.dart';
 import 'package:conduit_core/ports/push_platform_port.dart' show PushTransport;
@@ -1364,6 +1365,8 @@ NativeAudioSheetParts buildNativeAudioSheetParts(
   List<Map<String, dynamic>> ttsVoices = const <Map<String, dynamic>>[],
   List<DirectConnectionProfile> voiceProviderCandidates =
       const <DirectConnectionProfile>[],
+  // 内置音色选择框恒展示；该参数仅保留供历史调用方兼容。
+  // ignore: unused_element
   bool serverOffersVoiceChoice = true,
   NativeVoiceEngineAvailability availability =
       const NativeVoiceEngineAvailability(),
@@ -1421,6 +1424,9 @@ NativeAudioSheetParts buildNativeAudioSheetParts(
     placeholder: l10n.sttTranscriptionLanguagePlaceholder,
   );
 
+  // 保留引擎 segment 的构造代码以兼容历史 hydration；本版本不在 UI 中展示，
+  // 音色选择框自身完成引擎联动。
+  // ignore: unused_local_variable
   final ttsSegment = NativeSheetItemConfig(
     id: 'tts-engine',
     title: l10n.ttsSettings,
@@ -1444,26 +1450,15 @@ NativeAudioSheetParts buildNativeAudioSheetParts(
     ],
   );
 
-  final voiceOptions = buildTtsVoiceOptions(
-    l10n,
-    appSettings.ttsEngine,
-    ttsVoices,
-  );
   final rawSelectedVoiceId = selectedTtsVoiceOptionId(appSettings, ttsVoices);
 
-  // 致学超脑AI：内置小智系列 neural 音色（Edge TTS，免密钥），置于列表最前，
-  // 作为默认朗读音色；系统声音保留在下方作为降级。
-  const neuralVoiceId = 'zh-CN-YunxiNeural';
-  const neuralVoices = <Map<String, String>>[
-    {'id': 'zh-CN-YunxiNeural', 'label': '小智（云希）', 'subtitle': '男声 · 情感 neural'},
-    {'id': 'zh-CN-XiaoxiaoNeural', 'label': '小智女声（晓晓）', 'subtitle': '女声 · 情感 neural'},
-    {'id': 'zh-CN-YunjianNeural', 'label': '云健', 'subtitle': '男声 · 情感 neural'},
-    {'id': 'zh-CN-XiaoyiNeural', 'label': '晓伊', 'subtitle': '女声 · 情感 neural'},
-  ];
-  // 默认（系统默认/未设置）时高亮小智，保证开箱即用。
-  final selectedVoiceId = rawSelectedVoiceId == ttsSystemDefaultVoiceId
-      ? neuralVoiceId
-      : rawSelectedVoiceId;
+  // 致学超脑AI：音色选择框只展示目录中的六项，默认高亮晓晓温柔女声。
+  // 不再暴露服务器音色列表或系统默认音色单独项，面向用户文案不含“服务器”。
+  final selectedVoiceId = EdgeVoiceCatalog.neuralVoices.any(
+        (voice) => voice.shortName == rawSelectedVoiceId,
+      )
+      ? rawSelectedVoiceId
+      : EdgeVoiceCatalog.defaultVoice.shortName;
 
   final voicePickerNav = NativeSheetItemConfig(
     id: 'tts-voice-picker',
@@ -1474,26 +1469,13 @@ NativeAudioSheetParts buildNativeAudioSheetParts(
     value: selectedVoiceId,
     filterAllLabel: l10n.ttsAllLanguages,
     options: [
-      for (final nv in neuralVoices)
+      for (final voice in EdgeVoiceCatalog.neuralVoices)
         NativeSheetOptionConfig(
-          id: nv['id']!,
-          label: nv['label']!,
-          subtitle: nv['subtitle']!,
+          id: voice.shortName,
+          label: voice.displayName,
+          subtitle: voice.subtitle,
           sfSymbol: 'person.wave.2',
-          filterGroup: '致学超脑AI',
-        ),
-      NativeSheetOptionConfig(
-        id: ttsSystemDefaultVoiceId,
-        label: l10n.ttsSystemDefault,
-        filterGroup: '',
-      ),
-      for (final option in voiceOptions)
-        NativeSheetOptionConfig(
-          id: option.id,
-          label: option.label,
-          subtitle: option.subtitle,
-          sfSymbol: 'person.wave.2',
-          filterGroup: ttsVoiceLanguageLabel(option.voice),
+          filterGroup: '语音',
         ),
     ],
   );
@@ -1549,9 +1531,8 @@ NativeAudioSheetParts buildNativeAudioSheetParts(
   ];
 
   final ttsItems = <NativeSheetItemConfig>[
-    ttsSegment,
-    if (appSettings.ttsEngine == TtsEngine.device || serverOffersVoiceChoice)
-      voicePickerNav,
+    // ttsSegment 代码保留但不展示，避免历史 hydration 引用断裂。
+    voicePickerNav,
     speedSegment,
     previewNav,
   ];
@@ -1740,18 +1721,26 @@ NativeAudioSheetParts buildNativeAudioSheetParts(
 
 String _nativeVoiceSubtitle(AppLocalizations l10n, AppSettings settings) {
   if (settings.ttsEngine == TtsEngine.server) {
-    final voice =
-        settings.ttsServerVoiceName ??
-        settings.ttsServerVoiceId ??
-        l10n.ttsSystemDefault;
-    // 致学超脑AI：未显式设置音色时，展示默认的小智 neural 音色。
-    if (voice == l10n.ttsSystemDefault || voice.isEmpty) {
-      return '小智（云希）';
+    final storedId = settings.ttsServerVoiceId;
+    if (storedId != null && EdgeVoiceCatalog.isKnownVoiceId(storedId)) {
+      return EdgeVoiceCatalog.displayNameFor(storedId);
     }
-    return formatTtsVoiceDisplayName(voice);
+    final storedName = settings.ttsServerVoiceName;
+    if (storedName != null && storedName.isNotEmpty) {
+      final resolved = EdgeVoiceCatalog.resolveAlias(storedName);
+      if (EdgeVoiceCatalog.isKnownVoiceId(resolved)) {
+        return EdgeVoiceCatalog.displayNameFor(resolved);
+      }
+      return formatTtsVoiceDisplayName(storedName);
+    }
+    // 未显式设置音色时展示默认晓晓。
+    return EdgeVoiceCatalog.defaultVoice.displayName;
   }
   final voice =
       settings.ttsVoiceName ?? settings.ttsVoice ?? l10n.ttsSystemDefault;
+  if (voice == l10n.ttsSystemDefault || voice.isEmpty) {
+    return EdgeVoiceCatalog.neuralVoices.last.displayName;
+  }
   return formatTtsVoiceDisplayName(voice);
 }
 

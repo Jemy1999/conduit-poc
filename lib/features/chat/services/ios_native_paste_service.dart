@@ -268,6 +268,7 @@ final class IosNativeImagePasteItem {
   const IosNativeImagePasteItem({
     required this.filePath,
     required this.mimeType,
+    this.suggestedName,
   });
 
   factory IosNativeImagePasteItem.fromPlatform(
@@ -276,6 +277,7 @@ final class IosNativeImagePasteItem {
     return IosNativeImagePasteItem(
       filePath: item.filePath,
       mimeType: item.mimeType,
+      suggestedName: item.suggestedName,
     );
   }
 
@@ -283,8 +285,12 @@ final class IosNativeImagePasteItem {
     return IosNativeImagePasteItem(
       filePath: (map['filePath'] as String?) ?? '',
       mimeType: (map['mimeType'] as String?) ?? 'image/png',
+      suggestedName: map['suggestedName'] as String?,
     );
   }
+
+  /// 原生剪贴板提供的真实显示名；为空时回退物理文件名。
+  final String? suggestedName;
 
   final String filePath;
   final String mimeType;

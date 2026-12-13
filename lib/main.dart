@@ -300,9 +300,8 @@ void main() {
       // startup wait. `Future.timeout` does not cancel its source; awaiting
       // only the wrapper would let auth bootstrap start a second Keychain
       // read while the first one was still executing on iOS.
-      final keychainWarmupRead = secureStorage
-          .read(key: '_warmup')
-          .catchError((Object _) => null);
+      final keychainWarmupRead =
+          secureStorage.read(key: '_warmup').catchError((Object _) => null);
       final keychainWarmupBarrier = keychainWarmupRead.then<void>((_) {});
       final keychainWarmupDeadline = waitForSecureStorageStartupDeadline(
         keychainWarmupBarrier,
@@ -377,13 +376,14 @@ void main() {
 
       final providerContainer = ProviderContainer(
         overrides: [
-          // 致学超脑AI：Edge TTS（小智）包装原服务端语音；失败自动降级。
+          // 致学超脑AI：Edge TTS 可独立合成，无需配置语音提供商。
+          // base（delegate）仅用于 STT 与合成失败时的降级兜底，允许为空；
+          // provider 恒非 null，TtsManager 才能据 canSynthesize 走神经语音。
           serverSpeechProviderProvider.overrideWith((ref) {
             final base = serverSpeechProviderFor(
               ref.watch,
               ref.watch(selectedModelProvider),
             );
-            if (base == null) return null;
             return EmotionalServerSpeech(base);
           }),
           // Host ports. `lib/core` declares these without a value so it
@@ -444,9 +444,7 @@ void main() {
               // One still being routed (waiting on its sound or claim) for
               // that account shows nothing either.
               if (ref.read(notificationRouterProvider.exists)) {
-                ref
-                    .read(notificationRouterProvider)
-                    .signedOut(
+                ref.read(notificationRouterProvider).signedOut(
                       accountId == null
                           ? null
                           : NotificationScope.openWebUi(accountId).value,
@@ -456,9 +454,7 @@ void main() {
               // Its calendar reminders that have not fired yet, including any
               // a sync still running schedules after this.
               final reminders = Future.sync(
-                () => ref
-                    .read(calendarReminderSchedulerProvider)
-                    .signedOut(
+                () => ref.read(calendarReminderSchedulerProvider).signedOut(
                       accountId == null
                           ? null
                           : NotificationScope.openWebUi(accountId).value,
@@ -472,9 +468,7 @@ void main() {
                       ),
                       reminders,
                       // Pushes that arrived while the sign-out ran.
-                      ref
-                          .read(pushPlatformPortProvider)
-                          .cancelScope(
+                      ref.read(pushPlatformPortProvider).cancelScope(
                             NotificationScope.openWebUi(accountId).value,
                           ),
                     ]);
@@ -541,12 +535,11 @@ void main() {
               const MethodChannelCarPlayBridge(),
             ),
           hostHermesDashboardBridgeFactoryProvider.overrideWith(
-            (ref) =>
-                ({required root, required accessHeaders}) =>
-                    HermesDashboardRestBridge(
-                      root: root,
-                      accessHeaders: accessHeaders,
-                    ),
+            (ref) => ({required root, required accessHeaders}) =>
+                HermesDashboardRestBridge(
+                  root: root,
+                  accessHeaders: accessHeaders,
+                ),
           ),
           hostHermesDashboardSignOutProvider.overrideWithValue(
             HermesDashboardRestBridge.signOutOf,
@@ -554,22 +547,19 @@ void main() {
           clipboardPortProvider.overrideWithValue(const FlutterClipboardPort()),
           uiRequestPortProvider.overrideWithValue(const FlutterUiRequests()),
           hermesConnectionSwitchPromptProvider.overrideWith(
-            (ref) =>
-                (name) => confirmHermesConnectionSwitch(
+            (ref) => (name) => confirmHermesConnectionSwitch(
                   ref.read(uiRequestPortProvider),
                   name,
                 ),
           ),
           hermesModelSwitchPromptProvider.overrideWith(
-            (ref) =>
-                (held) => confirmHermesModelSwitch(
+            (ref) => (held) => confirmHermesModelSwitch(
                   ref.read(uiRequestPortProvider),
                   held,
                 ),
           ),
           chatHandoffPromptProvider.overrideWith(
-            (ref) =>
-                (modelName) => confirmChatHandoff(
+            (ref) => (modelName) => confirmChatHandoff(
                   ref.read(uiRequestPortProvider),
                   modelName,
                 ),
@@ -579,8 +569,7 @@ void main() {
                 (model, prompt) => openChatHandoffInApp(ref, model, prompt),
           ),
           composerTrayCaptureProvider.overrideWith(
-            (ref) =>
-                () => captureComposerTray(ref),
+            (ref) => () => captureComposerTray(ref),
           ),
           routeNavigatorProvider.overrideWithValue(const GoRouterNavigator()),
           openExternalUrlProvider.overrideWithValue(
@@ -771,9 +760,8 @@ class _ConduitAppState extends ConsumerState<ConduitApp> {
         // (ConduitThemeExtension, AppColorTokens, etc.)
         // are available via Theme.of(context) on every
         // platform.
-        final materialTheme = brightness == Brightness.dark
-            ? darkTheme
-            : lightTheme;
+        final materialTheme =
+            brightness == Brightness.dark ? darkTheme : lightTheme;
         final nativeTheme = materialTheme.extension<ConduitThemeExtension>();
         if (nativeTheme != null) {
           // Sheets share the grouped settings colors with the Flutter
@@ -787,8 +775,8 @@ class _ConduitAppState extends ConsumerState<ConduitApp> {
                 isDark: isDarkSheet,
                 backgroundArgb: sheetBackground.toARGB32(),
                 surfaceArgb: sheetSurface.toARGB32(),
-                elevatedSurfaceArgb: nativeTheme.surfaceContainerHighest
-                    .toARGB32(),
+                elevatedSurfaceArgb:
+                    nativeTheme.surfaceContainerHighest.toARGB32(),
                 inputArgb: nativeTheme.inputBackground.toARGB32(),
                 foregroundArgb: nativeTheme.textPrimary.toARGB32(),
                 secondaryForegroundArgb: nativeTheme.textSecondary.toARGB32(),
@@ -843,8 +831,7 @@ class _ConduitAppState extends ConsumerState<ConduitApp> {
         if (!languageMatches) continue;
 
         final locScript = loc.scriptCode?.toLowerCase();
-        final scriptMatches =
-            locScript != null &&
+        final scriptMatches = locScript != null &&
             locScript.isNotEmpty &&
             (locScript == deviceScript ||
                 (loc.languageCode == 'zh' &&
@@ -853,8 +840,7 @@ class _ConduitAppState extends ConsumerState<ConduitApp> {
         if (!scriptMatches) continue;
 
         final locCountry = loc.countryCode?.toUpperCase();
-        final countryMatches =
-            locCountry == null ||
+        final countryMatches = locCountry == null ||
             locCountry.isEmpty ||
             locCountry == deviceCountry;
 

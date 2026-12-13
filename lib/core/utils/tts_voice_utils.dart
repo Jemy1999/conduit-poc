@@ -1,4 +1,5 @@
 import '../../l10n/app_localizations.dart';
+import '../../features/chat/services/edge_voice_catalog.dart';
 
 import 'package:conduit_core/services/settings_service.dart';
 
@@ -87,8 +88,17 @@ String selectedTtsVoiceOptionId(
   Iterable<Map<String, dynamic>> voices,
 ) {
   final storedId = _selectedStoredVoiceId(settings);
-  if (storedId == null || storedId.isEmpty) {
-    return ttsSystemDefaultVoiceId;
+  if (storedId == null ||
+      storedId.isEmpty ||
+      storedId == ttsSystemDefaultVoiceId) {
+    // 致学超脑AI：未设置（含历史系统默认）时高亮默认晓晓。
+    return EdgeVoiceCatalog.defaultVoice.shortName;
+  }
+
+  // 兼容新版神经语音 ID 与本机哨兵 ID；这些值不需要再从服务器音色表匹配。
+  if (storedId == EdgeVoiceCatalog.localVoiceId ||
+      EdgeVoiceCatalog.isKnownVoiceId(storedId)) {
+    return storedId;
   }
 
   for (final voice in voices) {

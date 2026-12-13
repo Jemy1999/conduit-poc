@@ -93,6 +93,28 @@ class VoiceTranscriptCorrector {
     _Rule.literal('负件', '附件'),
     _Rule.literal('倍注', '备注'),
     _Rule.literal('课建', '课件'),
+
+    // ── 5. 多音字语境固定搭配（literal 整词为主，长词优先，保守幂等） ───
+    // 银行/行业：只改高频整词，不触碰单字“行”或正常人名地名。
+    _Rule.literal('银航卡', '银行卡'),
+    _Rule.literal('银航账号', '银行账号'),
+    _Rule.literal('银航', '银行'),
+    _Rule.literal('行叶', '行业'),
+    // 重量/重要：仅在明确物理量语境中改写“重要”，避免误伤“重要会议”。
+    _Rule.contextual('重要', '重量', after: '单位'),
+    _Rule.literal('物体重要', '物体重量'),
+    _Rule.literal('净重要', '净重量'),
+    // 重庆：常见同音误识别为“中庆/重亲”，只在固定地名搭配上纠正。
+    _Rule.literal('中庆', '重庆'),
+    _Rule.literal('重亲', '重庆'),
+    // 长度/长短、音乐/快乐、出差/差别、着重/着急。
+    _Rule.literal('长渡', '长度'),
+    _Rule.literal('音月', '音乐'),
+    _Rule.literal('快月', '快乐'),
+    _Rule.literal('出插', '出差'),
+    _Rule.literal('差比', '差别'),
+    _Rule.literal('招重', '着重'),
+    _Rule.literal('招急', '着急'),
   ];
 
   /// 对识别文本执行纠错，保留原有标点与换行。
@@ -117,8 +139,20 @@ class _Rule {
   const _Rule(this.pattern, this.replacement);
 
   /// 字面固定搭配规则，自动转义特殊字符，避免误写正则元字符。
-  _Rule.literal(String from, String to)
-      : this(RegExp(RegExp.escape(from)), to);
+  _Rule.literal(String from, String to) : this(RegExp(RegExp.escape(from)), to);
+
+  /// 带语境锚点的整词规则。前后锚点会原样保留，只替换中间的目标词。
+  ///
+  /// 用于“重要单位 → 重量单位”这类必须结合后文才能判定的多音字场景。
+  _Rule.contextual(String from, String to, {String? before, String? after})
+      : this(
+          RegExp(
+            "${before == null || before.isEmpty ? '' : RegExp.escape(before)}"
+            "${RegExp.escape(from)}"
+            "${after == null || after.isEmpty ? '' : RegExp.escape(after)}",
+          ),
+          "${before ?? ''}$to${after ?? ''}",
+        );
 
   final RegExp pattern;
   final String replacement;

@@ -770,14 +770,18 @@ class PlatformNativePasteImageItem {
   PlatformNativePasteImageItem({
     required this.mimeType,
     required this.filePath,
+    this.suggestedName,
   });
 
   String mimeType;
 
   String filePath;
 
+  /// 剪贴板提供的真实显示名；物理 filePath 仍使用唯一 UUID，避免覆盖。
+  String? suggestedName;
+
   List<Object?> _toList() {
-    return <Object?>[mimeType, filePath];
+    return <Object?>[mimeType, filePath, suggestedName];
   }
 
   Object encode() {
@@ -789,6 +793,7 @@ class PlatformNativePasteImageItem {
     return PlatformNativePasteImageItem(
       mimeType: result[0]! as String,
       filePath: result[1]! as String,
+      suggestedName: result.length > 2 ? result[2] as String? : null,
     );
   }
 
@@ -803,7 +808,8 @@ class PlatformNativePasteImageItem {
       return true;
     }
     return _deepEquals(mimeType, other.mimeType) &&
-        _deepEquals(filePath, other.filePath);
+        _deepEquals(filePath, other.filePath) &&
+        _deepEquals(suggestedName, other.suggestedName);
   }
 
   @override
@@ -812,7 +818,7 @@ class PlatformNativePasteImageItem {
 
   @override
   String toString() {
-    return 'PlatformNativePasteImageItem(mimeType: $mimeType, filePath: $filePath)';
+    return 'PlatformNativePasteImageItem(mimeType: $mimeType, filePath: $filePath, suggestedName: $suggestedName)';
   }
 }
 
