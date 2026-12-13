@@ -22,6 +22,13 @@ typedef TerminalChannelConnector = WebSocketChannel Function(
   required TerminalServerKind kind,
 });
 
+/// 致学超脑AI v4.4.12：资料库文件全屏预览期间的抑制标志。
+///
+/// 全屏预览 push 前置 true、pop 后置 false；[TerminalCoordinator] 的目录
+/// 刷新入口读到 true 时跳过本次刷新，避免从预览返回后目录列表被重载、
+/// 滚动位置丢失。用户主动下拉刷新不受此标志影响（走独立入口）。
+final terminalPreviewActiveProvider = StateProvider<bool>((ref) => false);
+
 final terminalServiceProvider = Provider<TerminalService?>((ref) {
   final api = ref.watch(apiServiceProvider);
   if (api == null) {

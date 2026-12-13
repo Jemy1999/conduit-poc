@@ -15,7 +15,7 @@ import '../../../shared/widgets/markdown/streaming_markdown_widget.dart';
 import '../../../shared/widgets/markdown/renderer/markdown_style.dart';
 
 import 'package:conduit_core/services/structured_output.dart'
-    show displayedChatFiles;
+    show displayedChatFiles, generatedChatFiles;
 import 'package:conduit_core/utils/conversation_citations.dart';
 import 'package:conduit_core/utils/usage_summary.dart';
 import 'package:conduit_core/utils/model_display_name.dart';
@@ -2519,14 +2519,26 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
     final storedFiles = showingVersion
         ? widget.message.versions[_activeVersionIndex].files
         : widget.message.files;
-    final shownFiles = displayedChatFiles(
-      showingVersion
-          ? widget.message.versions[_activeVersionIndex].output
-          : widget.message.output,
-    );
+    final output = showingVersion
+        ? widget.message.versions[_activeVersionIndex].output
+        : widget.message.output;
+    final shownFiles = displayedChatFiles(output);
+    // v4.4.12：合并三来源（持久化 files / display_file / 工具产物 files），
+    // 用 _artifactKey 去重，避免同一文件出现多张重复卡片。
+    final generatedFiles = generatedChatFiles(output);
+    final mergedShown = <Map<String, dynamic>>[];
+    final seenArtifacts = <String>{};
+    for (final file in <Map<String, dynamic>>[...shownFiles, ...generatedFiles]) {
+      final url = getFileUrl(file);
+      final key = url != null
+          ? _artifactKey(chatFileShownId(file), url)
+          : (file['id']?.toString() ?? '');
+      if (key.isNotEmpty && !seenArtifacts.add(key)) continue;
+      mergedShown.add(file);
+    }
     final filesArray = chatFilesWithShown(
       storedFiles,
-      shownFiles,
+      mergedShown,
       attachmentIds: widget.message.attachmentIds,
     );
     final children = <Widget>[];

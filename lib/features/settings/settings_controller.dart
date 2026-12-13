@@ -444,6 +444,8 @@ class SettingsController {
       if (event.id == 'tts-voice-picker' && value is String) {
         await _handleNativeTtsVoiceSelection(
           value == '__default__' ? ttsSystemDefaultVoiceId : value,
+          // v4.4.12：picker 回传的展示名用于区分共用 shortName 的条目。
+          fallbackDisplayName: value,
         );
         return;
       }
@@ -1579,24 +1581,27 @@ class SettingsController {
       return;
     }
 
-    // 致学超脑AI：单一音色框完成引擎联动。本机使用系统 TTS；目录内其它项
-    // 统一切到内置神经语音，并保存 shortName 与展示名。
-    if (voiceKey == EdgeVoiceCatalog.localVoiceId) {
+    // 致学超脑AI v4.4.12：单一音色框完成引擎联动。本机使用系统 TTS；
+    // 目录内其它项统一切到内置神经语音。选中/持久化用唯一 stableId，
+    // 合成时再由 shortNameFor 桥接回 shortName（晓晓/主播女声合成目标不变）。
+    if (voiceKey == EdgeVoiceCatalog.localVoiceId ||
+        voiceKey == EdgeVoiceCatalog.localStableId) {
       await notifier.setTtsDeviceVoiceSelection(null, null);
       await notifier.setTtsEngineSelection(TtsEngine.device);
       await _refreshNativeVoiceDetail();
       return;
     }
 
-    final catalogVoice = EdgeVoiceCatalog.findByShortName(voiceKey);
+    final catalogVoice = EdgeVoiceCatalog.findByStableId(voiceKey) ??
+        EdgeVoiceCatalog.findByShortName(voiceKey);
     if (catalogVoice != null) {
       // 晓晓温柔女声与主播女声共用同一 shortName；若原生选择事件带回展示名，
-      // 优先保留用户看到的展示名，否则回退目录第一条。
+      // 按 stableId + 展示名定位唯一条目，保证只高亮用户实际选中的那一条。
       final normalizedFallback = fallbackDisplayName?.trim().toLowerCase();
       EdgeVoice? chosenForDisplay;
       if (normalizedFallback != null && normalizedFallback.isNotEmpty) {
         for (final candidate in EdgeVoiceCatalog.neuralVoices) {
-          if (candidate.shortName == catalogVoice.shortName &&
+          if (candidate.stableId == catalogVoice.stableId &&
               candidate.displayName.toLowerCase() == normalizedFallback) {
             chosenForDisplay = candidate;
             break;
@@ -1606,7 +1611,7 @@ class SettingsController {
       final displayVoice = chosenForDisplay ?? catalogVoice;
       await notifier.setTtsEngineSelection(TtsEngine.server);
       await notifier.setTtsServerVoiceSelection(
-        displayVoice.shortName,
+        displayVoice.stableId,
         displayVoice.displayName,
       );
       await _refreshNativeVoiceDetail();

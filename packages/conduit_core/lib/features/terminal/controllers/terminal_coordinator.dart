@@ -66,7 +66,9 @@ final class TerminalCoordinator<S extends TerminalScreen>
       previous,
       next,
     ) {
-      if (previous != next && _gateway.isActive) {
+      if (previous != next &&
+          _gateway.isActive &&
+          !_read(terminalPreviewActiveProvider)) {
         unawaited(_contextController.reloadBrowser());
       }
     });
@@ -93,7 +95,8 @@ final class TerminalCoordinator<S extends TerminalScreen>
       (previous, next) {
         if (previous != next &&
             next == TerminalSidebarPanel.files &&
-            _gateway.isActive) {
+            _gateway.isActive &&
+            !_read(terminalPreviewActiveProvider)) {
           unawaited(_contextController.reloadBrowser());
         }
       },
@@ -182,7 +185,11 @@ final class TerminalCoordinator<S extends TerminalScreen>
   Future<void> disconnect() =>
       _sessionController.disconnect(showClosedBanner: false);
 
-  Future<void> reloadBrowser() => _contextController.reloadBrowser();
+  Future<void> reloadBrowser() async {
+    // v4.4.12：全屏预览期间跳过本次目录刷新，保证返回时列表状态不变。
+    if (_read(terminalPreviewActiveProvider)) return;
+    return _contextController.reloadBrowser();
+  }
 
   Future<void> navigateTo(String path) => _browserController.navigateTo(path);
 

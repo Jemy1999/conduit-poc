@@ -89,6 +89,7 @@ final class StructuredOutputCodeInterpreterBlock extends StructuredOutputBlock {
     required this.done,
     this.duration,
     this.output,
+    this.files,
   });
 
   final String code;
@@ -96,6 +97,10 @@ final class StructuredOutputCodeInterpreterBlock extends StructuredOutputBlock {
   final bool done;
   final String? duration;
   final Object? output;
+
+  /// v4.4.12：code interpreter 生成的产物文件（tool result 的 files 字段）。
+  /// 保留原始形态，由 [generatedChatFiles] 统一归一化。
+  final Object? files;
 }
 
 List<StructuredOutputBlock> parseOpenWebUIStructuredOutput(
@@ -211,6 +216,11 @@ List<StructuredOutputBlock> parseOpenWebUIStructuredOutput(
         }
       case 'code_interpreter':
       case 'open_webui:code_interpreter':
+        // v4.4.12：Dart 的 switch case body 作用域独立，不能引用 function_call
+        // 分支里的 resultItem；在这里按本条目的 callId 自行解析 tool result。
+        final icCallId =
+            item['call_id']?.toString() ?? item['id']?.toString();
+        final icResult = icCallId != null ? toolOutputs[icCallId] : null;
         blocks.add(
           StructuredOutputCodeInterpreterBlock(
             code: item['code']?.toString() ?? '',
@@ -219,6 +229,8 @@ List<StructuredOutputBlock> parseOpenWebUIStructuredOutput(
             done: _isCodeInterpreterDone(item, index, output.length),
             duration: item['duration']?.toString(),
             output: item['output'],
+            // v4.4.12：解析 code interpreter 的 files，兼容 result 的 files。
+            files: item['files'] ?? icResult?['files'],
           ),
         );
       default:
@@ -289,6 +301,109 @@ List<Map<String, dynamic>> displayedChatFiles(List<dynamic>? output) {
     if (file != null && seen.add(file['id'] as String)) files.add(file);
   }
   return files;
+}
+
+/// v4.4.12：扫描 [output] 中所有工具产物的 files，归一化为消息文件条目。
+///
+/// 覆盖两类来源：
+/// 1. code_interpreter / function_call 等条目自身的 `files` 字段；
+/// 2. function_call_output / custom_tool_call_output 结果里的 `files`，
+///    包括嵌在 `output`/`content` JSON 文本中的 files。
+///
+/// 每条返回 `{id, name, filename, url, content_type?, size?}`，字段与
+/// [displayedChatFiles] 对齐，供 UI 与三来源统一去重。
+List<Map<String, dynamic>> generatedChatFiles(List<dynamic>? output) {
+  if (output == null || output.isEmpty) return const <Map<String, dynamic>>[];
+
+  final results = <String, Map<String, dynamic>>{};
+  for (final item in output) {
+    if (item is! Map) continue;
+    final type = item['type']?.toString();
+    if (type == 'function_call_output' || type == 'custom_tool_call_output') {
+      final callId = item['call_id']?.toString() ?? item['id']?.toString();
+      if (callId != null) results[callId] = _coerceJsonMap(item);
+    }
+  }
+
+  final files = <Map<String, dynamic>>[];
+  final seen = <String>{};
+
+  void collect(Object? raw) {
+    for (final entry in _generatedFileEntries(raw)) {
+      final file = _generatedChatFile(entry);
+      if (file == null) continue;
+      final key = file['id'] as String?;
+      if (key != null && key.isNotEmpty && !seen.add(key)) continue;
+      files.add(file);
+    }
+  }
+
+  for (final item in output) {
+    if (item is! Map) continue;
+    final callId = item['call_id']?.toString() ?? item['id']?.toString();
+    // code_interpreter / 任意工具条目自带的 files。
+    collect(item['files']);
+    final result = callId != null ? results[callId] : null;
+    if (result == null) continue;
+    // 工具结果里的 files（顶层或嵌在 output/content 的 JSON 文本中）。
+    collect(result['files']);
+    final parsed = _jsonValue(
+      _toolResultText(result['output'] ?? result['content']),
+    );
+    if (parsed is Map) collect(parsed['files']);
+  }
+  return files;
+}
+
+/// 把 files 字段的多种形态（Map / List / JSON 字符串）统一成 Map 列表。
+List<Map<String, dynamic>> _generatedFileEntries(Object? raw) {
+  if (raw == null) return const <Map<String, dynamic>>[];
+  Object? value = raw;
+  if (value is String) value = _jsonValue(value);
+  if (value is Map) value = <dynamic>[value];
+  if (value is! List) return const <Map<String, dynamic>>[];
+
+  final entries = <Map<String, dynamic>>[];
+  for (final item in value) {
+    var current = item;
+    if (current is String) current = _jsonValue(current);
+    if (current is Map) entries.add(_coerceJsonMap(current));
+  }
+  return entries;
+}
+
+/// 把单个产物文件条目归一化成消息文件条目；无法定位 id/url 时返回 null。
+Map<String, dynamic>? _generatedChatFile(Map<String, dynamic> raw) {
+  String? id = (raw['id'] ?? raw['file_id'] ?? raw['uuid'])?.toString().trim();
+  if (id != null && id.isEmpty) id = null;
+  String? name =
+      (raw['filename'] ?? raw['file_name'] ?? raw['name'])?.toString().trim();
+  if (name != null && name.isEmpty) name = null;
+
+  String? url = (raw['url'] ?? raw['path'] ?? raw['file_path'])
+      ?.toString()
+      .trim();
+  if (url != null && url.isEmpty) url = null;
+  if (url == null && id != null) {
+    url = id.startsWith('/') || id.contains('://')
+        ? id
+        : '/api/v1/files/$id/content';
+  }
+  if (id == null && url == null) return null;
+  final effectiveId = id ?? url!;
+
+  final contentType = (raw['content_type'] ?? raw['mime_type'])?.toString();
+  final size = raw['size'];
+  return <String, dynamic>{
+    'type': (contentType?.startsWith('image/') ?? false) ? 'image' : 'file',
+    'id': effectiveId,
+    'name': name ?? effectiveId,
+    'filename': name ?? effectiveId,
+    'url': url,
+    if (contentType != null && contentType.isNotEmpty)
+      'content_type': contentType,
+    if (size is num) 'size': size,
+  };
 }
 
 /// The file one `display_file` call showed, from its result: an Open WebUI

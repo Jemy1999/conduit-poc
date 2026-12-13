@@ -108,11 +108,13 @@ class EmotionalServerSpeech implements ServerSpeechProvider {
     throw StateError('No speech provider available for synthesis');
   }
 
-  /// 把展示名、别名或 shortName 解析为 Edge shortName。
+  /// 把 stableId / 展示名 / 别名 / 旧 shortName 解析为 Edge shortName。
   ///
-  /// 公开给测试使用；运行时仍由 [synthesize] 内部调用。未知值回退晓晓。
+  /// v4.4.12：stableId 优先（[EdgeVoiceCatalog.shortNameFor]），确保设置面板
+  /// 选中的唯一条目与合成目标一一对应；旧值仍兼容。未知值回退晓晓。
+  /// 公开给测试使用；运行时仍由 [synthesize] 内部调用。
   String resolveVoice(String? preferred) =>
-      EdgeVoiceCatalog.resolveAlias(preferred);
+      EdgeVoiceCatalog.shortNameFor(preferred);
 
   /// 使用 edge_tts 包实际合成音频。
   static Future<Uint8List> _synthesizeWithEdgeTts({

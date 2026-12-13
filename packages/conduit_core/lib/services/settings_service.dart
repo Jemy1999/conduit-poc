@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:developer' as developer;
 
@@ -331,10 +332,36 @@ class SettingsService {
   }
 
   /// Load all settings
-  static Future<AppSettings> loadSettings() {
+  static Future<AppSettings> loadSettings() async {
+    // 致学超脑AI v4.4.12：一次性迁移老用户的 device 引擎到 server。
+    // 只在 PreferencesStore 就绪时执行，避免启动早期空读误判为 device。
+    await _migrateLegacyTtsEngineIfNeeded();
     return Future.value(
       PreferencesStore.isReady ? _loadSettingsSync() : const AppSettings(),
     );
+  }
+
+  /// 致学超脑AI v4.4.12：老用户 TTS 引擎一次性迁移。
+  ///
+  /// 未打迁移标记、持久值为 device 且用户未主动选过引擎时，强制写 server；
+  /// 无论是否命中都打迁移标记，保证只跑一次。用户此后在设置里主动选本机
+  /// 会写 [PreferenceKeys.ttsEngineUserChosen]，因此永不再被本迁移改写。
+  /// 标记键与 ttsEngine 同为设备级键（见 account_scoped_preferences），
+  /// 直接用基础键读写，保持作用域一致。
+  static Future<void> _migrateLegacyTtsEngineIfNeeded() async {
+    if (!PreferencesStore.isReady) return;
+    final migrated = PreferencesStore.get<bool>(
+      PreferenceKeys.ttsEngineMigratedV4412,
+    );
+    if (migrated == true) return;
+    final storedEngine = PreferencesStore.get<String>(PreferenceKeys.ttsEngine);
+    final userChosen = PreferencesStore.get<bool>(
+      PreferenceKeys.ttsEngineUserChosen,
+    );
+    if (storedEngine == 'device' && userChosen != true) {
+      await PreferencesStore.put(PreferenceKeys.ttsEngine, 'server');
+    }
+    await PreferencesStore.put(PreferenceKeys.ttsEngineMigratedV4412, true);
   }
 
   /// Save all settings
@@ -506,7 +533,8 @@ class SettingsService {
         return TtsEngine.device;
       default:
         // 致学超脑AI：新安装/未持久化用户默认使用内置神经语音。
-        // 老用户已持久化的 device 值仍按原值读取，不强制迁移。
+        // v4.4.12：老用户持久化 device 的一次性迁移已在 loadSettings()
+        // 与 Notifier 加载路径完成，本函数只负责解析，不再承载迁移职责。
         return TtsEngine.server;
     }
   }
@@ -1451,6 +1479,10 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
     ref.watch(settledActiveAccountIdProvider);
     final hostDefaults = ref.watch(appSettingsHostDefaultsProvider);
     if (PreferencesStore.isReady) {
+      // v4.4.12：App 启动走此同步路径（loadSettings 仅被测试显式调用），
+      // 故在此触发一次性 TTS 迁移。put 同步更新内存视图，随后的同步读取
+      // 即为迁移后的值；迁移 future 不阻塞 build，磁盘刷新在后台完成。
+      unawaited(SettingsService._migrateLegacyTtsEngineIfNeeded());
       return SettingsService._loadSettingsSync(hostDefaults);
     }
 
@@ -1464,6 +1496,8 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
   Future<void> _hydrateFromPrefs(AppSettingsHostDefaults hostDefaults) async {
     try {
       await PreferencesStore.ensureInitialized();
+      // v4.4.12：偏好就绪后再跑一次性迁移，避免启动早期空读。
+      await SettingsService._migrateLegacyTtsEngineIfNeeded();
       if (!ref.mounted) return;
       state = SettingsService._loadSettingsSync(hostDefaults);
     } catch (error, stackTrace) {
@@ -1919,6 +1953,8 @@ class AppSettingsNotifier extends _$AppSettingsNotifier {
         ? state.copyWith(ttsEngine: engine, ttsVoice: null, ttsVoiceName: null)
         : state.copyWith(ttsEngine: engine);
     await SettingsService.saveSettings(state);
+    // v4.4.12：用户主动选过引擎后打标，后续永不再被一次性迁移改写。
+    await PreferencesStore.put(PreferenceKeys.ttsEngineUserChosen, true);
   }
 
   Future<void> setTtsServerVoiceName(String? name) async {

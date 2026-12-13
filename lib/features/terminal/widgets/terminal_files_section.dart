@@ -4,6 +4,7 @@ import 'dart:io' show Directory, File, Platform;
 
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../chat/services/native_image_viewer_bridge.dart'
@@ -25,8 +26,9 @@ import '../controllers/terminal_browser_controller.dart'
     show TerminalBrowserOperationContext;
 import '../controllers/terminal_coordinator.dart';
 import '../models/terminal_models.dart';
+import '../providers/terminal_providers.dart';
 import '../services/terminal_service.dart';
-import 'file_preview_content.dart';
+import 'full_screen_file_preview_page.dart';
 import 'terminal_section_components.dart';
 
 class TerminalFilesSection extends StatelessWidget {
@@ -870,52 +872,35 @@ Future<void> showTerminalFilePreview(
 
   final navigator = Navigator.of(context, rootNavigator: true);
   if (!navigator.mounted) return;
-  final route = DialogRoute<void>(
-    context: context,
-    themes: InheritedTheme.capture(from: context, to: navigator.context),
-    builder: (dialogContext) {
-      return ThemedDialogs.buildBase(
-        context: dialogContext,
-        title: sanitizeUtf16(entry.displayName),
-        content: _terminalPreviewContent(
-          l10n,
-          fallbackPreview,
-          page: page,
+
+  // v4.4.12：Flutter 降级预览改全屏路由。push 前置预览态，期间 coordinator
+  // 跳过目录刷新；pop 返回后清除，保证返回不刷新且标志不泄漏。
+  final previewContainer = ProviderScope.containerOf(context, listen: false);
+  previewContainer.read(terminalPreviewActiveProvider.notifier).state = true;
+
+  final route = PageRouteBuilder<void>(
+    fullscreenDialog: true,
+    opaque: true,
+    transitionDuration: const Duration(milliseconds: 250),
+    reverseTransitionDuration: const Duration(milliseconds: 200),
+    pageBuilder: (context, animation, secondaryAnimation) =>
+        FullScreenFilePreviewPage(
+          fileName: sanitizeUtf16(entry.displayName),
+          contentType: fallbackPreview.contentType,
+          bytes: fallbackPreview.bytes,
+          text: fallbackPreview.text,
+          initialPage: page,
+          unavailableText: l10n.terminalPreviewUnavailable,
+          onDownload: () =>
+              coordinator.downloadEntry(operationContext, entry),
         ),
-        actions: [
-          ConduitTextButton(
-            text: l10n.close,
-            onPressed: () => Navigator.of(dialogContext).pop(),
-          ),
-          ConduitTextButton(
-            text: l10n.download,
-            onPressed: () {
-              Navigator.of(dialogContext).pop();
-              coordinator.downloadEntry(operationContext, entry);
-            },
-            isPrimary: true,
-          ),
-        ],
-      );
-    },
+    transitionsBuilder: (context, animation, secondaryAnimation, child) =>
+        FadeTransition(opacity: animation, child: child),
   );
   onShown?.call(route);
-  await navigator.push(route);
-}
-
-Widget _terminalPreviewContent(
-  AppLocalizations l10n,
-  TerminalFileReadResult preview, {
-  int? page,
-}) {
-  // 致学超脑AI：终端与聊天附件共用同一个渲染器，扩展名分流统一收敛到
-  // FilePreviewContent；这里只负责传入终端读取结果。
-  return FilePreviewContent(
-    fileName: preview.fileName,
-    contentType: preview.contentType,
-    bytes: preview.bytes,
-    text: preview.text,
-    initialPage: page,
-    unavailableText: l10n.terminalPreviewUnavailable,
-  );
+  try {
+    await navigator.push(route);
+  } finally {
+    previewContainer.read(terminalPreviewActiveProvider.notifier).state = false;
+  }
 }

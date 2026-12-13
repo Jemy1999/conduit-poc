@@ -104,6 +104,11 @@ final class PreferenceKeys {
   static const String ttsPitch = 'tts_pitch';
   static const String ttsVolume = 'tts_volume';
   static const String ttsEngine = 'tts_engine'; // 'device' | 'server'
+  /// v4.4.12 一次性迁移标记：老用户持久化的 device 是否已迁到 server。
+  /// 设备级键，与 [ttsEngine] 的作用域一致（ttsEngine 本身不在账号作用域集合）。
+  static const String ttsEngineMigratedV4412 = 'tts_engine_migrated_v4412';
+  /// v4.4.12：用户是否主动选过 TTS 引擎；为真后永不被一次性迁移改写。
+  static const String ttsEngineUserChosen = 'tts_engine_user_chosen';
   static const String ttsServerVoiceId = 'tts_server_voice_id';
   static const String ttsServerVoiceName = 'tts_server_voice_name';
   static const String voiceSilenceDuration = 'voice_silence_duration';

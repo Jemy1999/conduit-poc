@@ -120,4 +120,33 @@ void main() {
       expect(corrector.correct('肖张老师'), '肖张老师');
     });
   });
+
+  /// v4.4.12 契约：Dart 侧 _handleNativeSttResult 对累积全文做整段替换
+  /// （_currentText = corrected），纠错器必须幂等，否则会在 Swift merge
+  /// 去重之后再次破坏文本。以下场景与 NativeSttTextMergeTests 对齐。
+  group('累积全文纠错幂等契约', () {
+    test('重复 partial 纠错结果不变', () {
+      const samples = <String>[
+        '今天天气很好',
+        '我想明天去北京',
+        '打开致学超脑AI助手',
+        '你好，世界。',
+      ];
+      for (final sample in samples) {
+        final once = corrector.correct(sample);
+        expect(corrector.correct(once), once);
+      }
+    });
+
+    test('中文插词与中英混排纠错后仍是单段且无新增空白', () {
+      const mixed = '打开致学超脑AI助手';
+      expect(corrector.correct(mixed), mixed);
+      expect(corrector.correct(mixed).contains(' '), isFalse);
+    });
+
+    test('标点增删不影响纠错幂等', () {
+      expect(corrector.correct('你好，世界'), '你好，世界');
+      expect(corrector.correct('你好，世界。'), '你好，世界。');
+    });
+  });
 }

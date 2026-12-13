@@ -4358,6 +4358,81 @@ class RunnerTests: XCTestCase {
     XCTAssertEqual(retry.invocationId, interrupted.invocationId)
   }
 
+  func testNativeSttTextMergePrefersLatestFullTextAcrossSegments() {
+    XCTAssertEqual(NativeSttText.merge("", "第一段"), "第一段")
+    XCTAssertEqual(NativeSttText.merge("第一段", "第一段"), "第一段")
+    XCTAssertEqual(NativeSttText.merge("第一段", "第一段。"), "第一段。")
+    // 无重叠的新段视为新的完整转写：覆盖旧文本，绝不拼出重复片段。
+    XCTAssertEqual(NativeSttText.merge("第一段。", "第二段"), "第二段")
+    // 新文本开头与已提交结尾重叠时，衔接并去掉重叠，不产生重复。
+    XCTAssertEqual(NativeSttText.merge("第一段。 第二段", "第二段"), "第一段。 第二段")
+    XCTAssertEqual(
+      NativeSttText.merge("第一段。 第二段", "第一段。 第二段 第三段"),
+      "第一段。 第二段 第三段"
+    )
+    XCTAssertEqual(NativeSttText.merge("第一段。 第二段", "   "), "第一段。 第二段")
+  }
+
+  func testNativeSttAccumulatedTextReplacesWithoutOverlap_AvoidsDuplication() {
+    var accumulated = NativeSttAccumulatedText()
+
+    // Recognition task 1: partials then a final, which restarts the task.
+    XCTAssertEqual(accumulated.merged(with: "第一"), "第一")
+    XCTAssertEqual(accumulated.merged(with: "第一段"), "第一段")
+    let firstFinal = accumulated.merged(with: "第一段。")
+    XCTAssertEqual(firstFinal, "第一段。")
+    accumulated.commit(firstFinal)
+
+    // Task 2: SFSpeech reports a fresh formattedString from zero. With no
+    // overlap against the committed baseline the fresh full text replaces it;
+    // cross-task accumulation is carried by commit(), never by concatenation.
+    XCTAssertEqual(accumulated.merged(with: "第二段"), "第二段")
+    let secondFinal = accumulated.merged(with: "第二段。")
+    XCTAssertEqual(secondFinal, "第二段。")
+    accumulated.commit(secondFinal)
+
+    // Task 3: same rule — a new full transcript overrides the last one.
+    let thirdFinal = accumulated.merged(with: "第三段。")
+    XCTAssertEqual(thirdFinal, "第三段。")
+    accumulated.commit(thirdFinal)
+    XCTAssertEqual(accumulated.committed, thirdFinal)
+  }
+
+  func testNativeSttAccumulatedTextDoesNotDuplicateRepeatedPartials() {
+    var accumulated = NativeSttAccumulatedText()
+    XCTAssertEqual(accumulated.merged(with: "你好"), "你好")
+    XCTAssertEqual(accumulated.merged(with: "你好"), "你好")
+    XCTAssertEqual(accumulated.merged(with: "你好世"), "你好世")
+    XCTAssertEqual(accumulated.merged(with: "你好世"), "你好世")
+    let final = accumulated.merged(with: "你好世界")
+    XCTAssertEqual(final, "你好世界")
+    accumulated.commit(final)
+
+    // A restarted task may re-emit the tail; it must not be appended again.
+    XCTAssertEqual(accumulated.merged(with: "世界"), "你好世界")
+    XCTAssertEqual(accumulated.merged(with: "世界"), "你好世界")
+  }
+
+  func testNativeSttAccumulatedTextCommitsPendingTextFromSilenceTimeout() {
+    var accumulated = NativeSttAccumulatedText()
+    accumulated.commit(accumulated.merged(with: "第一段"))
+
+    // No final result arrived; the silence timer commits the pending preview.
+    // An unrelated fresh full text replaces the pending one (no duplication).
+    let pending = accumulated.merged(with: "第二段")
+    XCTAssertEqual(pending, "第二段")
+    accumulated.commit(pending)
+    XCTAssertEqual(accumulated.merged(with: "第三段"), "第三段")
+  }
+
+  func testNativeSttAccumulatedTextResetClearsBaselineForNewListen() {
+    var accumulated = NativeSttAccumulatedText()
+    accumulated.commit("旧会话全文")
+    accumulated.reset()
+    XCTAssertEqual(accumulated.committed, "")
+    XCTAssertEqual(accumulated.merged(with: "新会话"), "新会话")
+  }
+
   func testNativeSttPcmCopyPreservesInterleavedChannelStride() throws {
     let format = try XCTUnwrap(
       AVAudioFormat(
@@ -4884,5 +4959,77 @@ private final class SelectionMenuTestHost: ConduitBridgeHost {
   init(messenger: FlutterBinaryMessenger, controller: UIViewController) {
     self.messenger = messenger
     presentingViewController = controller
+  }
+}
+
+// MARK: - 问题3：STT 累积全文去重（v4.4.12）
+//
+// 两套识别器的回调都是累积全文；merge 永不无条件拼接。
+// 下列矩阵覆盖：重复 partial、标点增删、中文插词、会话回退、
+// task 重启衔接、无重叠新句与中英混排。
+final class NativeSttTextMergeTests: XCTestCase {
+  func testCumulativeGrowthTakesNewestFullText() {
+    XCTAssertEqual(
+      NativeSttText.merge("今天天气", "今天天气很好"),
+      "今天天气很好"
+    )
+  }
+
+  func testRepeatedPartialDoesNotDuplicate() {
+    XCTAssertEqual(NativeSttText.merge("你好世界", "你好世界"), "你好世界")
+    // merge 先 trim 首尾空白再比较；标点/空白等价时返回 trim 后的最新全文，
+    // 不保留尾部空格（输出永不经过 normalize，但始终以 trimmed 为准）。
+    XCTAssertEqual(NativeSttText.merge("你好世界", "你好世界 "), "你好世界")
+  }
+
+  func testPunctuationOnlyChangeTakesNewest() {
+    XCTAssertEqual(
+      NativeSttText.merge("你好，世界", "你好，世界。"),
+      "你好，世界。"
+    )
+  }
+
+  func testChineseInsertionDoesNotConcatenate() {
+    XCTAssertEqual(
+      NativeSttText.merge("我想去北京", "我想明天去北京"),
+      "我想明天去北京"
+    )
+  }
+
+  func testSessionFallbackKeepsCommitted() {
+    XCTAssertEqual(
+      NativeSttText.merge("今天天气很好", "今天天气"),
+      "今天天气很好"
+    )
+  }
+
+  func testTaskRestartOverlapJoinsWithoutDuplication() {
+    XCTAssertEqual(
+      NativeSttText.merge("第一句话说完", "说完第二句话"),
+      "第一句话说完第二句话"
+    )
+  }
+
+  func testUnrelatedNewSentenceOverridesInsteadOfConcatenating() {
+    XCTAssertEqual(
+      NativeSttText.merge("第一句话", "完全不同的另一句"),
+      "完全不同的另一句"
+    )
+  }
+
+  func testMixedChineseEnglishInsertion() {
+    XCTAssertEqual(
+      NativeSttText.merge("打开AI助手", "打开致学超脑AI助手"),
+      "打开致学超脑AI助手"
+    )
+  }
+
+  func testHelpersAreUnicodeSafe() {
+    XCTAssertEqual(NativeSttText.lcsLength("中文", "中文"), 2)
+    XCTAssertEqual(
+      NativeSttText.longestOverlap(suffixOf: "abc你好", prefixOf: "你好def"),
+      2
+    )
+    XCTAssertEqual(NativeSttText.normalizeForComparison("你 好，世界！"), "你好世界")
   }
 }

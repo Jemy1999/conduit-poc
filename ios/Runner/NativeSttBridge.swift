@@ -1014,13 +1014,128 @@ private enum NativeSttAvailability {
 }
 
 enum NativeSttText {
+  /// 合并「已提交全文」与「本次回调的累积全文」。
+  ///
+  /// 问题3（v4.4.12）：两套识别器回调的都是累积全文，旧实现在前后缀都不
+  /// 匹配时无条件拼接 `committed + " " + next`，中文无空格、partial 中间
+  /// 插词/标点改写都会破坏前缀匹配，导致同一段话出现两遍。
+  ///
+  /// 新算法按「累积全文优先 + 重叠衔接 + 相似度兜底」合并，**永不无条件
+  /// 拼接**；比较只在归一化副本上进行，输出始终用原始文本。
   static func merge(_ committed: String, _ next: String) -> String {
     let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return committed }
     guard !committed.isEmpty else { return trimmed }
-    if committed == trimmed || committed.hasSuffix(trimmed) { return committed }
-    if trimmed.hasPrefix(committed) { return trimmed }
-    return "\(committed) \(trimmed)".trimmingCharacters(in: .whitespacesAndNewlines)
+
+    let a = normalizeForComparison(committed)
+    let b = normalizeForComparison(trimmed)
+    guard !a.isEmpty, !b.isEmpty else { return trimmed }
+
+    // 4) 空白/标点等价：同一段话，取最新文本以保留新标点。
+    if a == b { return trimmed }
+
+    let aChars = Array(a)
+    let bChars = Array(b)
+
+    // 5) 累积增长（主路径）：新文本包含已提交文本，直接取新全文。
+    if bChars.starts(with: aChars) { return trimmed }
+
+    // 6) 会话回退：新文本是已提交文本的前缀，不回退已显示内容。
+    if aChars.starts(with: bChars) { return committed }
+
+    // 7) 中间插词/标点改写：LCS 相似度足够高，取最新整段而非拼接。
+    if similarity(a, b) >= 0.8 { return trimmed }
+
+    // 8) task 重启衔接：新全文开头与已提交结尾有实质重叠，去掉重叠再接上。
+    let overlap = longestOverlap(suffixOf: a, prefixOf: b)
+    let minLen = min(aChars.count, bChars.count)
+    if overlap >= 2, minLen > 0, Double(overlap) / Double(minLen) >= 0.3 {
+      let cut = index(afterComparisonChars: overlap, in: trimmed)
+      if cut < trimmed.endIndex { return committed + String(trimmed[cut...]) }
+      return committed
+    }
+
+    // 9) 兜底：真·新句且无重叠，取最新整段——宁覆盖也绝不拼出重复。
+    return trimmed
+  }
+
+  /// 仅用于比较：去掉所有空白并把中英文标点统一剔除，输出永不经过此函数。
+  static func normalizeForComparison(_ s: String) -> String {
+    var out = ""
+    out.reserveCapacity(s.count)
+    for ch in s where !ch.isWhitespace && !isComparisonPunctuation(ch) {
+      out.append(ch)
+    }
+    return out
+  }
+
+  /// 比较时视为可忽略的标点差异（中英文逗号、句号、问号、引号、括号等）。
+  private static func isComparisonPunctuation(_ ch: Character) -> Bool {
+    let punctuation: Set<Character> = [
+      "，", ",", "。", ".", "！", "!", "？", "?", "、",
+      "：", ":", "；", ";", "“", "\"", "”", "'", "‘", "’",
+      "（", "(", "）", ")", "【", "[", "】", "]", "《", "〈",
+      "》", "〉", "—", "-", "…", "~", "～",
+    ]
+    return punctuation.contains(ch)
+  }
+
+  /// 跳过原文本前 `count` 个「比较有效」字符后的下标，用于重叠衔接裁剪。
+  private static func index(afterComparisonChars count: Int, in text: String)
+    -> String.Index
+  {
+    var remaining = count
+    var idx = text.startIndex
+    while idx < text.endIndex {
+      let ch = text[idx]
+      if !ch.isWhitespace && !isComparisonPunctuation(ch) {
+        if remaining == 0 { return idx }
+        remaining -= 1
+      }
+      idx = text.index(after: idx)
+    }
+    return text.endIndex
+  }
+
+  /// LCS 长度。用 Array(Character) 做 DP，避免中文 String.Index 偏移问题。
+  static func lcsLength(_ a: String, _ b: String) -> Int {
+    let x = Array(a)
+    let y = Array(b)
+    if x.isEmpty || y.isEmpty { return 0 }
+    var dp = Array(
+      repeating: Array(repeating: 0, count: y.count + 1),
+      count: x.count + 1
+    )
+    for i in 1...x.count {
+      for j in 1...y.count {
+        if x[i - 1] == y[j - 1] {
+          dp[i][j] = dp[i - 1][j - 1] + 1
+        } else {
+          dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])
+        }
+      }
+    }
+    return dp[x.count][y.count]
+  }
+
+  /// LCS / 较长文本长度；0.8 以上视为同一段话的插词或标点改写。
+  static func similarity(_ a: String, _ b: String) -> Double {
+    let maxLen = max(a.count, b.count)
+    if maxLen == 0 { return 1.0 }
+    return Double(lcsLength(a, b)) / Double(maxLen)
+  }
+
+  /// a 的后缀与 b 的前缀的最长重叠字符数（Unicode 安全）。
+  static func longestOverlap(suffixOf a: String, prefixOf b: String) -> Int {
+    let x = Array(a)
+    let y = Array(b)
+    let maxOverlap = min(x.count, y.count)
+    var best = 0
+    if maxOverlap == 0 { return best }
+    for k in 1...maxOverlap where Array(x.suffix(k)) == Array(y.prefix(k)) {
+      best = k
+    }
+    return best
   }
 }
 
@@ -1029,6 +1144,10 @@ enum NativeSttText {
 /// `formattedString` starts from scratch. This keeps the full text emitted to
 /// Dart across those restarts: partials are previewed against the last
 /// committed baseline, while finals and silence-timeout commits advance it.
+///
+/// v4.4.12：`merged(with:)` 交给 [NativeSttText.merge] 去重——累积全文优先、
+/// 重叠衔接、相似度兜底，绝不无条件拼接。Dart 侧整段替换，故 emit 的必须是
+/// 去重后的完整文本，而不是本段增量。
 struct NativeSttAccumulatedText {
   private(set) var committed = ""
 

@@ -1452,13 +1452,13 @@ NativeAudioSheetParts buildNativeAudioSheetParts(
 
   final rawSelectedVoiceId = selectedTtsVoiceOptionId(appSettings, ttsVoices);
 
-  // 致学超脑AI：音色选择框只展示目录中的六项，默认高亮晓晓温柔女声。
-  // 不再暴露服务器音色列表或系统默认音色单独项，面向用户文案不含“服务器”。
-  final selectedVoiceId = EdgeVoiceCatalog.neuralVoices.any(
-        (voice) => voice.shortName == rawSelectedVoiceId,
-      )
-      ? rawSelectedVoiceId
-      : EdgeVoiceCatalog.defaultVoice.shortName;
+  // 致学超脑AI v4.4.12：选项 id 与选中态统一用唯一 stableId，
+  // 避免晓晓温柔女声与主播女声共用 shortName 时同时打勾。
+  // 旧持久化值可能是 shortName，回退映射到 stableId 保持历史设置高亮。
+  final selectedVoiceId =
+      EdgeVoiceCatalog.findByStableId(rawSelectedVoiceId)?.stableId ??
+      EdgeVoiceCatalog.findByShortName(rawSelectedVoiceId)?.stableId ??
+      EdgeVoiceCatalog.defaultVoice.stableId;
 
   final voicePickerNav = NativeSheetItemConfig(
     id: 'tts-voice-picker',
@@ -1471,7 +1471,7 @@ NativeAudioSheetParts buildNativeAudioSheetParts(
     options: [
       for (final voice in EdgeVoiceCatalog.neuralVoices)
         NativeSheetOptionConfig(
-          id: voice.shortName,
+          id: voice.stableId,
           label: voice.displayName,
           subtitle: voice.subtitle,
           sfSymbol: 'person.wave.2',
@@ -1723,7 +1723,9 @@ String _nativeVoiceSubtitle(AppLocalizations l10n, AppSettings settings) {
   if (settings.ttsEngine == TtsEngine.server) {
     final storedId = settings.ttsServerVoiceId;
     if (storedId != null && EdgeVoiceCatalog.isKnownVoiceId(storedId)) {
-      return EdgeVoiceCatalog.displayNameFor(storedId);
+      // v4.4.12：stableId 优先解析展示名，区分共用 shortName 的两条目；
+      // 旧持久化 shortName 值由 displayNameForStableId 内部回退兼容。
+      return EdgeVoiceCatalog.displayNameForStableId(storedId);
     }
     final storedName = settings.ttsServerVoiceName;
     if (storedName != null && storedName.isNotEmpty) {

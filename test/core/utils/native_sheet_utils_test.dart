@@ -4,6 +4,7 @@ import 'package:conduit_core/features/direct_connections/models/direct_connectio
 import 'package:conduit_core/models/model.dart';
 import 'package:conduit/core/services/native_sheet_bridge.dart';
 import 'package:conduit/core/utils/native_sheet_utils.dart';
+import 'package:conduit/features/chat/services/edge_voice_catalog.dart';
 import 'package:conduit_core/services/settings_service.dart';
 import 'package:conduit/l10n/app_localizations_de.dart';
 import 'package:conduit/l10n/app_localizations_en.dart';
@@ -13,41 +14,61 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   final l10n = AppLocalizationsEn();
 
-  test('voice picker contains an All languages filter without a separate language row', () {
-    const voices = <Map<String, dynamic>>[
-      {
-        'id': 'maple',
-        'name': 'Maple',
-        'locale': 'en-US',
-        'languageName': 'English (US)',
-      },
-      {
-        'id': 'iris',
-        'name': 'Iris',
-        'locale': 'fr-FR',
-        'languageName': 'French',
-      },
-    ];
+  test('voice picker ids are unique stableIds and exactly one is checked', () {
     final parts = buildNativeAudioSheetParts(
       l10n,
-      const AppSettings(ttsEngine: TtsEngine.server, ttsServerVoiceId: 'maple'),
-      ttsVoices: voices,
+      const AppSettings(
+        ttsEngine: TtsEngine.server,
+        ttsServerVoiceId: EdgeVoiceCatalog.anchorFemaleStableId,
+        ttsServerVoiceName: '主播女声',
+      ),
+      ttsVoices: const <Map<String, dynamic>>[
+        {'id': 'maple', 'name': 'Maple', 'locale': 'en-US'},
+      ],
     );
     final rows = parts.mainSections.expand((section) => section.items);
     expect(rows.where((item) => item.id == 'tts-voice-language'), isEmpty);
     final picker = rows.singleWhere((item) => item.id == 'tts-voice-picker');
     expect(picker.filterAllLabel, 'All Languages');
-    expect(picker.options.map((option) => option.label), [
-      l10n.ttsSystemDefault,
-      'Maple',
-      'Iris',
-    ]);
-    expect(picker.options.map((option) => option.filterGroup), [
-      '',
-      'English (US)',
-      'French',
-    ]);
-    expect(picker.value, 'maple');
+
+    final ids = picker.options.map((option) => option.id).toList();
+    expect(ids, hasLength(6));
+    expect(ids.toSet(), hasLength(6));
+    expect(ids, contains('xiaoxiao_gentle'));
+    expect(ids, contains('anchor_female'));
+
+    // 任一时刻只有一个选项的 id 等于选中值（只打一个勾）。
+    expect(
+      picker.options.where((option) => option.id == picker.value),
+      hasLength(1),
+    );
+    expect(picker.value, EdgeVoiceCatalog.anchorFemaleStableId);
+
+    // 共用 shortName 的两条目展示名不同，可分别选中。
+    final gentle = picker.options.singleWhere(
+      (option) => option.id == 'xiaoxiao_gentle',
+    );
+    final anchor = picker.options.singleWhere(
+      (option) => option.id == 'anchor_female',
+    );
+    expect(gentle.label, '晓晓温柔女声');
+    expect(anchor.label, '主播女声');
+    expect(gentle.label, isNot(anchor.label));
+  });
+
+  test('voice picker subtitle resolves stableId to its own display name', () {
+    final parts = buildNativeAudioSheetParts(
+      l10n,
+      const AppSettings(
+        ttsEngine: TtsEngine.server,
+        ttsServerVoiceId: EdgeVoiceCatalog.anchorFemaleStableId,
+        ttsServerVoiceName: '主播女声',
+      ),
+    );
+    final picker = parts.mainSections
+        .expand((section) => section.items)
+        .singleWhere((item) => item.id == 'tts-voice-picker');
+    expect(picker.subtitle, '主播女声');
   });
 
   test('the native About page links the open source licenses', () {

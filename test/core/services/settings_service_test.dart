@@ -881,4 +881,42 @@ void main() {
       );
     });
   });
+
+  /// 致学超脑AI v4.4.12：老用户 TTS 引擎一次性迁移。
+  group('TTS engine one-time migration v4.4.12', () {
+    setUp(() async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      PreferencesStore.debugOverride(await FlutterKeyValueStore.load());
+    });
+    tearDown(PreferencesStore.debugReset);
+
+    test('老用户 device 升级后迁移到 server 并打标', () async {
+      await PreferencesStore.put(PreferenceKeys.ttsEngine, 'device');
+      final settings = await SettingsService.loadSettings();
+      check(settings.ttsEngine).equals(TtsEngine.server);
+      check(PreferencesStore.get<String>(PreferenceKeys.ttsEngine))
+          .equals('server');
+      check(PreferencesStore.get<bool>(PreferenceKeys.ttsEngineMigratedV4412))
+          .equals(true);
+    });
+
+    test('显式选过本机的用户不再被迁移', () async {
+      await PreferencesStore.put(PreferenceKeys.ttsEngine, 'device');
+      await PreferencesStore.put(PreferenceKeys.ttsEngineUserChosen, true);
+      final settings = await SettingsService.loadSettings();
+      check(settings.ttsEngine).equals(TtsEngine.device);
+      check(PreferencesStore.get<String>(PreferenceKeys.ttsEngine))
+          .equals('device');
+    });
+
+    test('迁移标记存在时只执行一次', () async {
+      await PreferencesStore.put(PreferenceKeys.ttsEngine, 'device');
+      await SettingsService.loadSettings();
+      // 模拟再次落回 device：已打标后第二次加载不得再改写。
+      await PreferencesStore.put(PreferenceKeys.ttsEngine, 'device');
+      await SettingsService.loadSettings();
+      check(PreferencesStore.get<String>(PreferenceKeys.ttsEngine))
+          .equals('device');
+    });
+  });
 }
