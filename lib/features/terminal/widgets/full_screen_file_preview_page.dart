@@ -18,6 +18,7 @@ class FullScreenFilePreviewPage extends StatelessWidget {
     this.bytes,
     this.text,
     this.initialPage,
+    this.imagePages,
     this.unavailableText = '此文件类型暂不支持预览。',
     this.onShare,
     this.onDownload,
@@ -35,8 +36,11 @@ class FullScreenFilePreviewPage extends StatelessWidget {
   /// 纯文本内容（无原始字节时的文本预览）。
   final String? text;
 
-  /// PDF 初始页码。
+  /// PDF 初始页码；图片类作为画廊起始下标。
   final int? initialPage;
+
+  /// 图片画廊字节列表；非空时左右滑动翻页。
+  final List<Uint8List>? imagePages;
 
   /// 不支持预览时的占位文案。
   final String unavailableText;
@@ -103,6 +107,8 @@ class FullScreenFilePreviewPage extends StatelessWidget {
           bytes: bytes,
           text: text,
           initialPage: initialPage,
+          imagePages: imagePages,
+          fillScreen: true,
           unavailableText: unavailableText,
         ),
       ),

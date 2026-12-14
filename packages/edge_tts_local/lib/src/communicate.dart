@@ -346,7 +346,13 @@ class Communicate {
           '$tag 服务端未返回 Date 头，无法校准时钟${force ? '（403 强制重试）' : ''}',
         );
       }
-      updateClockSkew(serverDate);
+      if (!updateClockSkew(serverDate)) {
+        await response.drain<void>();
+        throw StateError(
+          '$tag 服务端 Date 头无法解析，无法校准时钟'
+          '${force ? '（403 强制重试）' : ''}',
+        );
+      }
       await response.drain<void>();
     } on StateError catch (e) {
       if (e.toString().contains(tag)) rethrow;

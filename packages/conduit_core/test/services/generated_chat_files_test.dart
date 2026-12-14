@@ -79,6 +79,61 @@ void main() {
       expect((block as StructuredOutputCodeInterpreterBlock).files, isNotNull);
     });
 
+    test('工具结果 output 的 input_text JSON 内的 output_files 也能解析', () {
+      final output = <dynamic>[
+        <String, dynamic>{
+          'type': 'function_call_output',
+          'call_id': 'call_real_1',
+          'output': <dynamic>[
+            <String, dynamic>{
+              'type': 'input_text',
+              'text': jsonEncode(<String, dynamic>{
+                'output_files': <dynamic>[
+                  <String, dynamic>{
+                    'file_id': 'f-real-1',
+                    'filename': '季度报告.docx',
+                    'url': '/api/v1/files/f-real-1/content?token=signed',
+                    'size': 2048,
+                  },
+                ],
+              }),
+            },
+          ],
+        },
+      ];
+
+      final files = generatedChatFiles(output);
+      expect(files, hasLength(1));
+      expect(files.single['id'], 'f-real-1');
+      expect(files.single['filename'], '季度报告.docx');
+      expect(files.single['url'], contains('token=signed'));
+      expect(files.single['size'], 2048);
+    });
+
+    test('代码块包裹的 artifacts 与仅有文件名的条目不会整块丢失', () {
+      final payload = jsonEncode(<String, dynamic>{
+        'artifacts': <dynamic>[
+          <String, dynamic>{'filename': 'chart.png', 'path': 'sandbox:/mnt/data/chart.png'},
+          <String, dynamic>{'filename': 'summary.txt'},
+        ],
+      });
+      final output = <dynamic>[
+        <String, dynamic>{
+          'type': 'function_call_output',
+          'call_id': 'call_real_2',
+          'output': '```json\n$payload\n```',
+        },
+      ];
+
+      final files = generatedChatFiles(output);
+      expect(files.map((file) => file['filename']), <String>[
+        'chart.png',
+        'summary.txt',
+      ]);
+      expect(files.first['id'], 'sandbox:/mnt/data/chart.png');
+      expect(files.last['id'], 'generated:summary.txt');
+    });
+
     test('空 output 与无 files 时不产生产物', () {
       expect(generatedChatFiles(null), isEmpty);
       expect(

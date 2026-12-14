@@ -112,8 +112,11 @@ Future<List<Voice>> listVoices({int retryCount = 0}) async {
 
     if (response.statusCode == 403 && retryCount < 2) {
       final serverDate = response.headers.value('date');
-      if (serverDate != null) {
-        updateClockSkew(serverDate);
+      if (serverDate == null || !updateClockSkew(serverDate)) {
+        await response.drain<void>();
+        throw EdgeTtsException(
+          '[CLOCK_CALIBRATION_FAILED] voices/list 403 且无法解析 Date',
+        );
       }
       await response.drain<void>();
       return listVoices(retryCount: retryCount + 1);

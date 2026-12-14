@@ -52,6 +52,25 @@ void main() {
       check(files.map(chatFileShownId)).deepEquals([null, 'f1']);
     });
 
+    test('a shown file with a signed URL still matches its stored bare id', () {
+      final files = chatFilesWithShown(
+        [
+          {'type': 'file', 'url': '/api/v1/files/f1/content'},
+        ],
+        [
+          <String, dynamic>{
+            'id': '/api/v1/files/f1/content?token=abc',
+            'url': '/api/v1/files/f1/content?token=abc',
+            'name': 'f1.pdf',
+          },
+        ],
+      );
+
+      // The stored file is still shown; only the duplicate shown entry is
+      // dropped. Every other case in this group keeps stored files too.
+      check(files.map(chatFileShownId)).deepEquals(['f1']);
+    });
+
     test('an attachment hides a shown file only while the reply stores no '
         'files', () {
       check(

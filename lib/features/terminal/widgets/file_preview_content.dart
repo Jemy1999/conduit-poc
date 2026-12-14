@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io';
+import 'dart:io' show Directory, Platform;
 import 'dart:typed_data';
 
 import 'package:conduit/shared/widgets/platform_ui/platform_ui.dart';
@@ -7,11 +7,9 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 
-import '../../../l10n/app_localizations.dart';
 import '../../../shared/theme/theme_extensions.dart';
 import '../../../shared/services/raster_media_policy.dart';
 import '../../../shared/utils/utf16_sanitizer.dart';
-import '../../../shared/widgets/conduit_components.dart';
 import '../../../shared/widgets/markdown/renderer/conduit_markdown_widget.dart';
 
 /// 统一文件预览渲染器。
@@ -26,6 +24,8 @@ class FilePreviewContent extends StatelessWidget {
     this.bytes,
     this.text,
     this.initialPage,
+    this.imagePages,
+    this.fillScreen = false,
     this.unavailableText = '此文件类型暂不支持预览。',
     super.key,
   });
@@ -34,7 +34,15 @@ class FilePreviewContent extends StatelessWidget {
   final String contentType;
   final Uint8List? bytes;
   final String? text;
+
+  /// PDF 初始页码；图片画廊的初始下标也复用该参数。
   final int? initialPage;
+
+  /// 图片画廊的整组字节；非空时图片类左右滑动翻页。
+  final List<Uint8List>? imagePages;
+
+  /// 全壳预览（资料库/聊天全屏页）时铺满可用区域；旧弹框保持固定尺寸。
+  final bool fillScreen;
   final String unavailableText;
 
   String get _lowerName => fileName.toLowerCase();
@@ -111,6 +119,12 @@ class FilePreviewContent extends StatelessWidget {
     return sanitizeUtf16(utf8.decode(raw, allowMalformed: true));
   }
 
+  /// 统一的预览区域尺寸：弹框沿用旧尺寸，全屏页铺满。
+  Widget _frame({required Widget child}) {
+    if (fillScreen) return SizedBox.expand(child: child);
+    return SizedBox(width: 520, height: 360, child: child);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_isPdf && bytes != null) {
@@ -128,6 +142,12 @@ class FilePreviewContent extends StatelessWidget {
       final plainText = _decodedText;
       if (plainText != null) return _buildText(context, plainText);
     }
+    if (_isImage && imagePages != null && imagePages!.isNotEmpty) {
+      return _ImageGallery(
+        pages: imagePages!,
+        initialPage: initialPage ?? 0,
+      );
+    }
     if (_isImage && bytes != null) {
       return _buildImage(context, bytes!);
     }
@@ -135,9 +155,7 @@ class FilePreviewContent extends StatelessWidget {
   }
 
   Widget _buildPdf(BuildContext context) {
-    return SizedBox(
-      width: 520,
-      height: 360,
+    return _frame(
       child: PdfViewer(
         PdfDocumentRefData(
           bytes!,
@@ -154,9 +172,7 @@ class FilePreviewContent extends StatelessWidget {
   }
 
   Widget _buildMarkdown(BuildContext context, String markdown) {
-    return SizedBox(
-      width: 520,
-      height: 360,
+    return _frame(
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: context.conduitTheme.cardBackground,
@@ -176,9 +192,7 @@ class FilePreviewContent extends StatelessWidget {
     final baseUrl = Uri.file(
       '${Directory.systemTemp.path}${Platform.pathSeparator}',
     ).toString();
-    return SizedBox(
-      width: 520,
-      height: 360,
+    return _frame(
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: const Color(0xFFFFFFFF),
@@ -206,9 +220,7 @@ class FilePreviewContent extends StatelessWidget {
   }
 
   Widget _buildText(BuildContext context, String plainText) {
-    return SizedBox(
-      width: 520,
-      height: 360,
+    return _frame(
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: context.conduitTheme.codeBackground,
@@ -237,9 +249,7 @@ class FilePreviewContent extends StatelessWidget {
       logicalWidth: 520,
       logicalHeight: 360,
     );
-    return SizedBox(
-      width: 520,
-      height: 360,
+    return _frame(
       child: InteractiveViewer(
         child: Image(
           image: RasterMediaPolicy.resizeProvider(
@@ -253,14 +263,69 @@ class FilePreviewContent extends StatelessWidget {
   }
 
   Widget _buildUnavailable(BuildContext context) {
-    return SizedBox(
-      width: 420,
-      child: Text(
-        unavailableText,
-        style: AppTypography.bodyMediumStyle.copyWith(
-          color: context.conduitTheme.textSecondary,
-        ),
+    final text = Text(
+      unavailableText,
+      textAlign: TextAlign.center,
+      style: AppTypography.bodyMediumStyle.copyWith(
+        color: context.conduitTheme.textSecondary,
       ),
+    );
+    if (!fillScreen) return SizedBox(width: 420, child: text);
+    return Center(child: SizedBox(width: 420, child: text));
+  }
+}
+
+/// 图片全屏画廊：保留 initialPage 指定的起始下标，支持左右滑动翻页。
+class _ImageGallery extends StatefulWidget {
+  const _ImageGallery({required this.pages, required this.initialPage});
+
+  final List<Uint8List> pages;
+  final int initialPage;
+
+  @override
+  State<_ImageGallery> createState() => _ImageGalleryState();
+}
+
+class _ImageGalleryState extends State<_ImageGallery> {
+  late final PageController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    final index = widget.initialPage
+        .clamp(0, widget.pages.length - 1)
+        .toInt();
+    _controller = PageController(initialPage: index);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PageView.builder(
+      controller: _controller,
+      itemCount: widget.pages.length,
+      itemBuilder: (context, index) {
+        final decodeTarget = RasterMediaPolicy.forBox(
+          context,
+          profile: RasterDecodeProfile.inline,
+          logicalWidth: MediaQuery.sizeOf(context).width,
+          logicalHeight: MediaQuery.sizeOf(context).height,
+        );
+        return InteractiveViewer(
+          child: Image(
+            image: RasterMediaPolicy.resizeProvider(
+              MemoryImage(widget.pages[index]),
+              decodeTarget,
+            ),
+            fit: BoxFit.contain,
+          ),
+        );
+      },
     );
   }
 }
@@ -276,6 +341,14 @@ bool canPreviewFileName(String fileName) {
     '.webp',
     '.bmp',
     '.pdf',
+    // 文档类附件：iOS 交给系统 QuickLook 保真预览，其它平台走全屏降级壳。
+    '.doc',
+    '.docx',
+    '.xls',
+    '.xlsx',
+    '.ppt',
+    '.pptx',
+    '.rtf',
     '.html',
     '.htm',
     '.md',
@@ -310,110 +383,4 @@ bool canPreviewFileName(String fileName) {
   ];
   final lower = fileName.toLowerCase();
   return previewableExtensions.any(lower.endsWith);
-}
-
-/// 打开本地附件的统一预览入口，聊天附件与终端列表均可复用。
-Future<void> showLocalFilePreview(
-  BuildContext context, {
-  required String filePath,
-  String? displayName,
-  int? initialPage,
-}) async {
-  final file = File(filePath);
-  if (!file.existsSync()) {
-    _showPreviewMessage(context, '文件已不存在，无法预览。');
-    return;
-  }
-
-  Uint8List bytes;
-  try {
-    bytes = await file.readAsBytes();
-  } catch (_) {
-    _showPreviewMessage(context, '读取文件失败，无法预览。');
-    return;
-  }
-  if (!context.mounted) return;
-
-  final l10n = AppLocalizations.of(context);
-  final title = sanitizeUtf16(
-    displayName?.isNotEmpty == true
-        ? displayName!
-        : file.path.split(Platform.pathSeparator).last,
-  );
-  await showDialog<void>(
-    context: context,
-    builder: (dialogContext) {
-      return Dialog(
-        child: SizedBox(
-          width: 620,
-          height: 520,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  Spacing.md,
-                  Spacing.md,
-                  Spacing.md,
-                  Spacing.xs,
-                ),
-                child: Text(
-                  title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTypography.titleMediumStyle,
-                ),
-              ),
-              Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(horizontal: Spacing.md),
-                  child: FilePreviewContent(
-                    fileName: title,
-                    contentType: _contentTypeForFileName(title),
-                    bytes: bytes,
-                    initialPage: initialPage,
-                    unavailableText:
-                        l10n?.terminalPreviewUnavailable ?? '此文件类型暂不支持预览。',
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.all(Spacing.md),
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: ConduitTextButton(
-                    text: l10n?.close ?? '关闭',
-                    onPressed: () => Navigator.of(dialogContext).pop(),
-                    isPrimary: true,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    },
-  );
-}
-
-void _showPreviewMessage(BuildContext context, String message) {
-  if (!context.mounted) return;
-  ScaffoldMessenger.of(
-    context,
-  ).showSnackBar(SnackBar(content: Text(message)));
-}
-
-String _contentTypeForFileName(String fileName) {
-  final lower = fileName.toLowerCase();
-  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'text/html';
-  if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
-    return 'text/markdown';
-  }
-  if (lower.endsWith('.pdf')) return 'application/pdf';
-  if (lower.endsWith('.png')) return 'image/png';
-  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-  if (lower.endsWith('.gif')) return 'image/gif';
-  if (lower.endsWith('.webp')) return 'image/webp';
-  if (lower.endsWith('.bmp')) return 'image/bmp';
-  return 'text/plain';
 }

@@ -4,6 +4,9 @@
 /// 再决定是否降级本机，杜绝「选了云端却静默本机音」。
 library;
 
+import 'package:conduit_core/features/chat/server_speech/server_speech.dart'
+    show ServerSpeechSynthesisFailure;
+
 /// Edge TTS 合成失败码，供日志、自测入口与 QA 判定。
 enum EdgeTtsFailureCode {
   /// 服务端鉴权失败（403 / Forbidden，通常是 GEC 令牌失效）。
@@ -29,7 +32,7 @@ enum EdgeTtsFailureCode {
 }
 
 /// Edge TTS 合成失败异常。
-class EdgeTtsException implements Exception {
+class EdgeTtsException implements ServerSpeechSynthesisFailure {
   const EdgeTtsException({
     required this.code,
     required this.message,

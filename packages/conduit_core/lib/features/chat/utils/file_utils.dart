@@ -95,12 +95,20 @@ bool isImageFile(dynamic file) {
 /// Returns the URL/ID string, or null if the file has no valid URL.
 String? getFileUrl(dynamic file) {
   if (file is! Map) return null;
-  final url = file['url'];
+  // 产物条目可能只给 path/full_path；裸 id 仍由调用方按需补齐，这里不伪造 URL。
+  final url = file['url'] ??
+      file['path'] ??
+      file['file_path'] ??
+      file['full_path'] ??
+      file['download_url'];
   if (url == null) return null;
-  return url.toString();
+  final text = url.toString().trim();
+  return text.isEmpty ? null : text;
 }
 
-final RegExp _openWebUiFileUrl = RegExp(r'/api/v1/files/([^/]+)(?:/content)?$');
+final RegExp _openWebUiFileUrl = RegExp(
+  r'/(?:api/v1/)?files/([^/?#]+)(?:/content)?/?(?:[?#].*)?$',
+);
 
 /// The id a chat file shows under: taken from its URL, a bare file id or an
 /// Open WebUI file path, whose query (a token, say) is no part of it. Null
@@ -108,7 +116,7 @@ final RegExp _openWebUiFileUrl = RegExp(r'/api/v1/files/([^/]+)(?:/content)?$');
 String? chatFileShownId(dynamic file) {
   final url = getFileUrl(file);
   if (url == null) return null;
-  if (!url.contains('/api/v1/files/')) return url;
+  if (!url.contains('/files/')) return url;
   final path = Uri.tryParse(url)?.path ?? url;
   return _openWebUiFileUrl.firstMatch(path)?.group(1) ?? url;
 }
@@ -135,6 +143,15 @@ List<dynamic> chatFilesWithShown(
   return <dynamic>[
     ...?stored,
     for (final file in shown)
-      if (!shownIds.contains(file['id'])) file,
+      if (!_isAlreadyShown(file, shownIds)) file,
   ];
+}
+
+/// 展示文件与已存文件去重：兼容生成的 id 是带 token 的完整链接、而存储侧
+/// 只留裸 id 的情况；无 URL 的展示文件仍按裸 id 去重。
+bool _isAlreadyShown(Map<String, dynamic> file, Set<String> shownIds) {
+  final rawId = file['id']?.toString();
+  if (rawId != null && shownIds.contains(rawId)) return true;
+  final shownId = chatFileShownId(file);
+  return shownId != null && shownIds.contains(shownId);
 }

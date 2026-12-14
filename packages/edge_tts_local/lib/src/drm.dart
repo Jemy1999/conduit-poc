@@ -34,13 +34,16 @@ String generateSecMsGec() {
 
 /// Updates the clock skew based on the server's Date header.
 /// Called when a 403 response is received.
-void updateClockSkew(String serverDate) {
+/// 用服务器 Date 更新 GEC 时钟偏移；解析失败返回 false，调用方必须抛出
+/// 可见的时钟失败，不能带着旧 token 继续请求（会得到 403 再静默降级）。
+bool updateClockSkew(String serverDate) {
   try {
     final serverTime = HttpDate.parse(serverDate);
     final localTime = DateTime.now();
     _clockSkew = serverTime.difference(localTime).inSeconds;
+    return true;
   } catch (_) {
-    // Ignore parse errors
+    return false;
   }
 }
 

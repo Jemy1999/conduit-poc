@@ -7,6 +7,13 @@ enum ServerSpeechSource { openWebUi, hermes, direct, libreChat }
 /// Audio a backend synthesized, with the MIME type it reported.
 typedef SynthesizedSpeech = ({Uint8List bytes, String mimeType});
 
+/// Marker for an explicit cloud-synthesis failure (auth/clock/network/empty
+/// audio). A provider that throws one must never be silently replaced by the
+/// device voice: the user asked for a neural voice and must see the failure.
+abstract interface class ServerSpeechSynthesisFailure implements Exception {
+  String get message;
+}
+
 /// Speech-to-text and text-to-speech run by the chat's own backend.
 ///
 /// Audio only ever goes to the backend the chat belongs to: an Open WebUI

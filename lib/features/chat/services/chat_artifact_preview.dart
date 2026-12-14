@@ -10,7 +10,7 @@ import 'package:path_provider/path_provider.dart';
 // 本文件只依赖类型，便于用假实现单测下载回退。
 import 'package:conduit_core/services/api_service.dart' show ApiService;
 
-import '../../terminal/widgets/full_screen_file_preview_page.dart';
+import '../../terminal/widgets/local_file_preview.dart';
 
 /// 聊天产物预览所需的数据（下载完成后由 [ChatArtifactPreview] 组装）。
 class ChatArtifactPreviewData {
@@ -178,24 +178,13 @@ Future<void> openChatArtifactPreview(
   VoidCallback? onShare,
   VoidCallback? onDownload,
 }) async {
-  final navigator = Navigator.of(context, rootNavigator: true);
-  await navigator.push<void>(
-    PageRouteBuilder<void>(
-      fullscreenDialog: true,
-      opaque: true,
-      transitionDuration: const Duration(milliseconds: 220),
-      reverseTransitionDuration: const Duration(milliseconds: 180),
-      pageBuilder: (_, __, ___) => FullScreenFilePreviewPage(
-        fileName: fileName,
-        contentType: data.contentType,
-        bytes: data.bytes,
-        text: data.text,
-        onShare: onShare,
-        onDownload: onDownload,
-      ),
-      transitionsBuilder: (_, animation, __, child) =>
-          FadeTransition(opacity: animation, child: child),
-    ),
+  // 聊天附件与 AI 产物共用同一个全屏入口，体验与资料库一致。
+  await showLocalFilePreview(
+    context,
+    filePath: data.file.path,
+    displayName: fileName,
+    onShare: onShare,
+    onDownload: onDownload,
   );
 }
 

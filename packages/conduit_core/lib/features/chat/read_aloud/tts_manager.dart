@@ -575,7 +575,10 @@ class TtsManager {
           'errorType': e.runtimeType.toString(),
         },
       );
-      if (shouldUseServer && _deviceEngineAvailable) {
+      // 云端合成已明确失败（鉴权/时钟/网络/空音频）时不再静默换成机械本机音；
+      // 用户选了神经语音，必须看到失败。
+      final explicitServerFailure = e is ServerSpeechSynthesisFailure;
+      if (shouldUseServer && _deviceEngineAvailable && !explicitServerFailure) {
         // Each fallback owns its failures even if synthesis finishes late.
         final fallbackSession = TtsPlaybackSession._(
           id: ++_sessionCounter,
@@ -1790,13 +1793,16 @@ class TtsManager {
           }
         }
 
-        if (attempt == maxAttempts) {
+        // 明确的云端合成失败（鉴权/时钟/空音频）重试也不会自愈，且必须
+        // 保留异常类型，调用方据此禁止静默降级到本机音。
+        if (error is ServerSpeechSynthesisFailure || attempt == maxAttempts) {
           break;
         }
         await Future<void>.delayed(Duration(milliseconds: 150 * attempt));
       }
     }
 
+    if (lastError is ServerSpeechSynthesisFailure) throw lastError;
     throw StateError(
       'Server TTS synthesis failed after $maxAttempts attempts: $lastError',
     );

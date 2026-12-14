@@ -3,7 +3,12 @@ import 'dart:typed_data';
 import 'package:conduit/features/chat/services/edge_tts_exception.dart';
 import 'package:conduit/features/chat/services/edge_voice_catalog.dart';
 import 'package:conduit/features/chat/services/emotional_server_speech.dart';
-import 'package:conduit_core/features/chat/server_speech/server_speech.dart';
+import 'package:conduit_core/features/chat/server_speech/server_speech.dart'
+    show
+        ServerSpeechProvider,
+        ServerSpeechSource,
+        ServerSpeechSynthesisFailure,
+        SynthesizedSpeech;
 import 'package:flutter_test/flutter_test.dart';
 
 /// 情感语音装饰器测试：覆盖独立合成、失败归一化上报、空字节、降级开关与音色映射。
@@ -18,6 +23,15 @@ void main() {
   }) async => Uint8List.fromList(<int>[1, 2, 3]);
 
   group('EmotionalServerSpeech', () {
+    test('Edge 失败是可识别的云端失败，调用方不会静默降级本机音', () {
+      const failure = EdgeTtsException(
+        code: EdgeTtsFailureCode.auth403,
+        message: '403 Forbidden',
+      );
+      expect(failure, isA<ServerSpeechSynthesisFailure>());
+      expect(failure.message, contains('403'));
+    });
+
     test('delegate 为 null 时仍可独立合成，且 STT 不可用', () async {
       final speech = EmotionalServerSpeech(
         null,

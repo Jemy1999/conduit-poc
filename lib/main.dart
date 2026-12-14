@@ -24,6 +24,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'shared/services/navigation_service.dart';
 import 'shared/widgets/error_boundary.dart';
 import 'platform/android_ime_inset_resync.dart';
 import 'platform/android_user_certificates.dart';
@@ -377,7 +378,7 @@ void main() {
       final providerContainer = ProviderContainer(
         overrides: [
           // 致学超脑AI：Edge TTS 可独立合成，无需配置语音提供商。
-          // base（delegate）仅用于 STT 与合成失败时的降级兜底，允许为空；
+          // base（delegate）仅用于 STT；Edge 合成失败不降级到它，
           // provider 恒非 null，TtsManager 才能据 canSynthesize 走神经语音。
           serverSpeechProviderProvider.overrideWith((ref) {
             final base = serverSpeechProviderFor(
@@ -386,8 +387,8 @@ void main() {
             );
             return EmotionalServerSpeech(
               base,
-              // v4.4.13：云端合成失败必须先可见（日志 + 失败码），
-              // 之后再按默认开关降级本机，杜绝「永远本机且零提示」。
+              // 失败必须用户可见，且不再静默换成机械本机音。
+              fallbackToDelegateOnFailure: false,
               onSynthesisFailure: (failure) {
                 DebugLogger.error(
                   'edge-tts-synthesis-failed',
@@ -398,6 +399,17 @@ void main() {
                     'message': failure.message,
                   },
                 );
+                // 日志之外同时给出界面提示：设置页试听与朗读共用该链路。
+                final context = NavigationService.context;
+                if (context != null && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        '神经语音合成失败（${failure.code.name}）：${failure.message}',
+                      ),
+                    ),
+                  );
+                }
               },
             );
           }),

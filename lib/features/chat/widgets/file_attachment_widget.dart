@@ -13,7 +13,8 @@ import 'dart:io' show File, Platform;
 import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit_core/features/hermes/models/hermes_files_rule.dart';
 
-import '../../terminal/widgets/file_preview_content.dart';
+import '../../terminal/widgets/file_preview_content.dart' show canPreviewFileName;
+import '../../terminal/widgets/local_file_preview.dart';
 import '../services/file_attachment_service.dart';
 import '../../../platform/share_receiver_service.dart';
 import '../../../core/services/media_upload_controller.dart';
@@ -315,18 +316,9 @@ class _FileAttachmentCard extends ConsumerWidget {
     }
   }
 
-  /// 本地附件是否可点击预览。图片、PDF、HTML/Markdown 与纯文本均支持。
-  bool _canPreviewImage() {
-    if (fileState.isRemote) {
-      return false;
-    }
-    if (fileState.isImage == true) {
-      return true;
-    }
-    return canPreviewFileName(fileState.fileName);
-  }
-
-  bool _canPreviewAttachment() => _canPreviewImage();
+  /// 附件是否可点：与统一预览渲染器的可预览格式保持一致（图片/PDF/Office/
+  /// Markdown/HTML/文本等），不再只允许图片。
+  bool _canPreviewAttachment() => canPreviewFileName(fileState.fileName);
 
   /// 只有图片才使用缩略图卡片；其它可预览格式保留文件图标与名称。
   bool _isImageAttachment() {
