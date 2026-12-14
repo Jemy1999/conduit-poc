@@ -331,8 +331,8 @@ List<Map<String, dynamic>> displayedChatFiles(List<dynamic>? output) {
 
 /// 直接把一条工具结果当作 display_file 的结果解析，不依赖调用条目。
 Map<String, dynamic>? _displayedResultFile(Map<String, dynamic> result) {
-  final parsed = _toolResultValue(
-    result['output'] ?? result['content'] ?? result['result'],
+  final parsed = _jsonValue(
+    _toolResultText(result['output'] ?? result['content'] ?? result['result']),
   );
   if (parsed is! Map || !_isDisplayedFilePayload(parsed)) return null;
   return _displayedFileEntry(_coerceJsonMap(parsed));
