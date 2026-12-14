@@ -341,26 +341,30 @@ class SettingsService {
     );
   }
 
-  /// 致学超脑AI v4.4.12：老用户 TTS 引擎一次性迁移。
+  /// 致学超脑AI v4.4.13：老用户 TTS 引擎一次性迁移（无条件 device → server）。
   ///
-  /// 未打迁移标记、持久值为 device 且用户未主动选过引擎时，强制写 server；
-  /// 无论是否命中都打迁移标记，保证只跑一次。用户此后在设置里主动选本机
-  /// 会写 [PreferenceKeys.ttsEngineUserChosen]，因此永不再被本迁移改写。
+  /// 与 v4.4.12 的关键差异：**不再看 [PreferenceKeys.ttsEngineUserChosen]**。
+  /// 老用户即使主动选过本机（userChosen=true），升级后也默认走云端自然语音；
+  /// 本机仍可在设置里手动选回，且本迁移只跑一次，之后不再改写用户选择。
+  ///
+  /// 独立使用 [PreferenceKeys.ttsEngineMigratedV4413] 标记，与 V4412 标记互不
+  /// 影响：打过 V4412 的老用户仍会执行一次 V4413；两个标记都补写以兼容旧路径。
   /// 标记键与 ttsEngine 同为设备级键（见 account_scoped_preferences），
   /// 直接用基础键读写，保持作用域一致。
   static Future<void> _migrateLegacyTtsEngineIfNeeded() async {
     if (!PreferencesStore.isReady) return;
-    final migrated = PreferencesStore.get<bool>(
-      PreferenceKeys.ttsEngineMigratedV4412,
+    final migratedV4413 = PreferencesStore.get<bool>(
+      PreferenceKeys.ttsEngineMigratedV4413,
     );
-    if (migrated == true) return;
+    if (migratedV4413 == true) return;
+
     final storedEngine = PreferencesStore.get<String>(PreferenceKeys.ttsEngine);
-    final userChosen = PreferencesStore.get<bool>(
-      PreferenceKeys.ttsEngineUserChosen,
-    );
-    if (storedEngine == 'device' && userChosen != true) {
+    if (storedEngine == 'device') {
       await PreferencesStore.put(PreferenceKeys.ttsEngine, 'server');
     }
+
+    await PreferencesStore.put(PreferenceKeys.ttsEngineMigratedV4413, true);
+    // 兼容保留 V4412 键，避免其它仍读旧标记的路径重复迁移。
     await PreferencesStore.put(PreferenceKeys.ttsEngineMigratedV4412, true);
   }
 

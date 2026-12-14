@@ -1,6 +1,6 @@
 name: conduit
 description: Open-source mobile client for Open-WebUI
-version: 4.4.12+177
+version: 4.4.13+178
 publish_to: 'none'
 
 environment:
@@ -15,6 +15,7 @@ environment:
 # Members declare `resolution: workspace`. Add new members here *and* there —
 # pub fails loudly if only one side is updated.
 workspace:
+  - packages/edge_tts_local
   - packages/conduit_core
   - packages/conduit_ddgs
   - packages/conduit_markdown
@@ -25,7 +26,10 @@ workspace:
 
 dependencies:
   # 致学超脑AI：免费 neural 情感语音（小智），无需 API key，支持 iOS/Android。
-  edge_tts: ^0.1.5
+  # v4.4.13：改为自维护的 vendored 包，修复 SSML 语言标记与时钟校准可观测性。
+  # 原 hosted edge_tts 依赖必须移除，避免两个包同时提供 Communicate 冲突。
+  edge_tts_local:
+    path: packages/edge_tts_local
   flutter:
     sdk: flutter
   flutter_localizations:

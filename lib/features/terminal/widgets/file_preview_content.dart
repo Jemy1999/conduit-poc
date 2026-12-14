@@ -92,6 +92,8 @@ class FilePreviewContent extends StatelessWidget {
       '.sql',
       '.properties',
       '.env',
+      // v4.4.13：mermaid 默认文本降级渲染，保证产物卡片「点得开」。
+      '.mermaid',
     ];
     if (textExtensions.any(_lowerName.endsWith)) return true;
     final mime = contentType.toLowerCase();
@@ -303,6 +305,8 @@ bool canPreviewFileName(String fileName) {
     '.sql',
     '.properties',
     '.env',
+    // v4.4.13：mermaid 纳入可预览集合（文本降级，渲染列 P2）。
+    '.mermaid',
   ];
   final lower = fileName.toLowerCase();
   return previewableExtensions.any(lower.endsWith);

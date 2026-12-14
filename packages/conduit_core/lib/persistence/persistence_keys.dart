@@ -107,7 +107,11 @@ final class PreferenceKeys {
   /// v4.4.12 一次性迁移标记：老用户持久化的 device 是否已迁到 server。
   /// 设备级键，与 [ttsEngine] 的作用域一致（ttsEngine 本身不在账号作用域集合）。
   static const String ttsEngineMigratedV4412 = 'tts_engine_migrated_v4412';
-  /// v4.4.12：用户是否主动选过 TTS 引擎；为真后永不被一次性迁移改写。
+  /// v4.4.13 一次性迁移标记：无条件把持久化的 device 迁到 server。
+  /// 独立于 V4412 标记；即使老用户打过 V4412 或主动选过引擎，也执行一次。
+  /// 设备级键，与 [ttsEngine] 作用域一致。
+  static const String ttsEngineMigratedV4413 = 'tts_engine_migrated_v4413';
+  /// v4.4.12：用户是否主动选过 TTS 引擎；v4.4.13 起不再作为迁移的跳过条件。
   static const String ttsEngineUserChosen = 'tts_engine_user_chosen';
   static const String ttsServerVoiceId = 'tts_server_voice_id';
   static const String ttsServerVoiceName = 'tts_server_voice_name';

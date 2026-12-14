@@ -1,0 +1,21 @@
+name: edge_tts_local
+description: "致学超脑AI 自维护版 Edge TTS：修复 SSML 语言标记与时钟校准可观测性。"
+version: 0.1.5+chaonao1
+publish_to: 'none'
+
+# Pub workspace 成员：必须与根 pubspec.yaml 的 workspace 列表同时登记。
+resolution: workspace
+
+environment:
+  sdk: ">=3.13.0 <4.0.0"
+  flutter: ">=3.47.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  crypto: ^3.0.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0

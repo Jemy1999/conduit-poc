@@ -1014,20 +1014,18 @@ private enum NativeSttAvailability {
 }
 
 enum NativeSttText {
-  /// 合并「已提交全文」与「本次回调的累积全文」。
+  /// 段内合并：`current` 与 `next` 都是「同一 task / 同一会话的累积全文」。
   ///
-  /// 问题3（v4.4.12）：两套识别器回调的都是累积全文，旧实现在前后缀都不
-  /// 匹配时无条件拼接 `committed + " " + next`，中文无空格、partial 中间
-  /// 插词/标点改写都会破坏前缀匹配，导致同一段话出现两遍。
-  ///
-  /// 新算法按「累积全文优先 + 重叠衔接 + 相似度兜底」合并，**永不无条件
-  /// 拼接**；比较只在归一化副本上进行，输出始终用原始文本。
-  static func merge(_ committed: String, _ next: String) -> String {
+  /// v4.4.13：原 `merge` 混入了跨语义的第 8/9 条兜底，在 task 重启后会把跨 task
+  /// 的 `committed` 直接覆盖掉（长按停顿丢前文）。本 API 只处理段内刷新，
+  /// 保留原第 4/5/6/7 条；`next` 本就是本段累积全文，最终取最新全文即为去重，
+  /// 完全不涉及 cross-segment baseline，故不存在覆盖丢文风险。
+  static func mergeWithinSegment(_ current: String, _ next: String) -> String {
     let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return committed }
-    guard !committed.isEmpty else { return trimmed }
+    guard !trimmed.isEmpty else { return current }
+    guard !current.isEmpty else { return trimmed }
 
-    let a = normalizeForComparison(committed)
+    let a = normalizeForComparison(current)
     let b = normalizeForComparison(trimmed)
     guard !a.isEmpty, !b.isEmpty else { return trimmed }
 
@@ -1041,22 +1039,70 @@ enum NativeSttText {
     if bChars.starts(with: aChars) { return trimmed }
 
     // 6) 会话回退：新文本是已提交文本的前缀，不回退已显示内容。
-    if aChars.starts(with: bChars) { return committed }
+    if aChars.starts(with: bChars) { return current }
 
     // 7) 中间插词/标点改写：LCS 相似度足够高，取最新整段而非拼接。
     if similarity(a, b) >= 0.8 { return trimmed }
 
-    // 8) task 重启衔接：新全文开头与已提交结尾有实质重叠，去掉重叠再接上。
+    // 段内 `next` 即本段累积全文：取最新全文天然去重，绝不拼接同段内容。
+    return next.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  /// 跨段拼接：`baseline` 是按住期间已提交的全文（只增），`segment` 是新 task
+  /// 的累积全文。返回 `baseline ⊕ 去重后的 segment`，**任何情况下都不覆盖
+  /// baseline**——这是长按停顿不丢前文的最后一道保证。
+  static func joinSegment(_ baseline: String, _ segment: String) -> String {
+    let base = baseline.trimmingCharacters(in: .whitespacesAndNewlines)
+    let seg = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !seg.isEmpty else { return base }
+    guard !base.isEmpty else { return seg }
+
+    let a = normalizeForComparison(base)
+    let b = normalizeForComparison(seg)
+    guard !a.isEmpty, !b.isEmpty else { return base + seg }
+
+    let aChars = Array(a)
+    let bChars = Array(b)
+
+    // 新段已包含 baseline（整段重来但内容更全）：直接取新段，避免重复。
+    if bChars.starts(with: aChars) { return seg }
+    // 新段只是 baseline 的前缀（识别回退）：不回退已显示内容。
+    if aChars.starts(with: bChars) { return base }
+
+    // task 重启后复述刚 final 的那一句：相似度极高时不追加。
+    if similarity(a, b) >= 0.8 { return base }
+
+    // 尾部/头部重叠：去掉重叠后拼接（系统复述句只出现一次）。
     let overlap = longestOverlap(suffixOf: a, prefixOf: b)
     let minLen = min(aChars.count, bChars.count)
     if overlap >= 2, minLen > 0, Double(overlap) / Double(minLen) >= 0.3 {
-      let cut = index(afterComparisonChars: overlap, in: trimmed)
-      if cut < trimmed.endIndex { return committed + String(trimmed[cut...]) }
-      return committed
+      let cut = index(afterComparisonChars: overlap, in: seg)
+      if cut < seg.endIndex { return base + String(seg[cut...]) }
+      return base
     }
 
-    // 9) 兜底：真·新句且无重叠，取最新整段——宁覆盖也绝不拼出重复。
-    return trimmed
+    // 兜底：真·新句且无重叠——无条件拼接（带空格分隔英文），绝不覆盖。
+    let needsSeparator = needsJoiningSpace(left: base, right: seg)
+    return base + (needsSeparator ? " " : "") + seg
+  }
+
+  /// 中英文混排拼接时是否需要补一个空格：两侧都是 ASCII 字母/数字时补。
+  /// 只用 unicodeScalars 判断，避免依赖较新 Swift 才有的 Character.isASCII。
+  private static func needsJoiningSpace(left: String, right: String) -> Bool {
+    guard let last = left.last, let first = right.first else { return false }
+    func isAsciiWord(_ ch: Character) -> Bool {
+      let scalars = String(ch).unicodeScalars
+      guard !scalars.isEmpty else { return false }
+      for scalar in scalars {
+        let v = scalar.value
+        let isDigit = v >= 48 && v <= 57
+        let isUpper = v >= 65 && v <= 90
+        let isLower = v >= 97 && v <= 122
+        if !isDigit && !isUpper && !isLower { return false }
+      }
+      return true
+    }
+    return isAsciiWord(last) && isAsciiWord(first)
   }
 
   /// 仅用于比较：去掉所有空白并把中英文标点统一剔除，输出永不经过此函数。
@@ -1139,31 +1185,51 @@ enum NativeSttText {
   }
 }
 
-/// Cumulative transcript for a single SFSpeech listen. SFSpeech restarts its
-/// recognition task after every final result, and each new task's
-/// `formattedString` starts from scratch. This keeps the full text emitted to
-/// Dart across those restarts: partials are previewed against the last
-/// committed baseline, while finals and silence-timeout commits advance it.
+/// 长按说话期间的全文累加器（v4.4.13，问题1 核心）。
 ///
-/// v4.4.12：`merged(with:)` 交给 [NativeSttText.merge] 去重——累积全文优先、
-/// 重叠衔接、相似度兜底，绝不无条件拼接。Dart 侧整段替换，故 emit 的必须是
-/// 去重后的完整文本，而不是本段增量。
-struct NativeSttAccumulatedText {
-  private(set) var committed = ""
+/// - `baseline`：跨 task / 跨段已提交全文，整个按住期间**只增不减**；
+/// - `segment`：当前 task 的 `formattedString` 累积全文，task 重启时归零。
+///
+/// emit 恒为 `baseline ⊕ dedupeJoin(baseline, segment)`：即使 SFSpeech 在每次
+/// final / 静默超时后重建 task（新 task 的 formattedString 从第 0 字重来），
+/// 停顿前的全文也已经进入只增的 baseline，绝不会被新段覆盖。
+struct NativeSttTranscriptAccumulator {
+  private(set) var baseline = ""
+  private(set) var segment = ""
 
+  /// 整段重开（新的按住说话）时清空一切。
   mutating func reset() {
-    committed = ""
+    baseline = ""
+    segment = ""
   }
 
-  /// Cumulative text for a result, without moving the commit point. Repeated
-  /// partials of the same utterance therefore never duplicate text.
-  func merged(with formatted: String) -> String {
-    NativeSttText.merge(committed, formatted)
+  /// 用当前 task 的累积全文刷新 segment，返回含 baseline 的完整累积全文。
+  /// 段内用 `mergeWithinSegment`（同一段累积全文天然去重）。
+  mutating func updateSegment(_ formatted: String) -> String {
+    segment = NativeSttText.mergeWithinSegment(segment, formatted)
+    return emittedText()
   }
 
-  /// Advances the baseline to an already-emitted cumulative text.
-  mutating func commit(_ text: String) {
-    committed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+  /// 恒含 baseline 的累积全文；Dart 侧整段替换，故 emit 必须是全文而非增量。
+  func emittedText() -> String {
+    guard !segment.isEmpty else { return baseline }
+    guard !baseline.isEmpty else { return segment }
+    return NativeSttText.joinSegment(baseline, segment)
+  }
+
+  /// final / 静默 finalize 时把已显示全文提交进 baseline（只增）。
+  /// 先 emit 再调用本方法，避免 emit 丢失最后一次 segment 更新。
+  mutating func promoteSegmentToBaseline() {
+    let emitted = emittedText()
+    if !emitted.isEmpty {
+      baseline = emitted
+    }
+    segment = ""
+  }
+
+  /// task 重启前清空 segment 但保留 baseline：新 task 从 0 开始也不会丢前文。
+  mutating func beginNewSegment() {
+    segment = ""
   }
 }
 
@@ -2198,7 +2264,8 @@ private final class SpeechAnalyzerSttSession: NativeSttSession {
       throw CancellationError()
     }
 
-    var committedText = ""
+    // v4.4.13：两套识别器统一使用 accumulator（baseline 只增 + segment 段内刷新）。
+    var accumulator = NativeSttTranscriptAccumulator()
     let pendingResultTask = Task { [weak self] in
       guard let self else { return }
       do {
@@ -2208,15 +2275,15 @@ private final class SpeechAnalyzerSttSession: NativeSttSession {
           if result.isFinal {
             let emittedText: String
             if self.accumulateResults {
-              committedText = NativeSttText.merge(committedText, text)
-              emittedText = committedText
+              emittedText = accumulator.updateSegment(text)
+              accumulator.promoteSegmentToBaseline()
             } else {
               emittedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
             }
             self.emitResult(emittedText, isFinal: true)
           } else if self.emitPartialResults {
             let emittedText = self.accumulateResults
-              ? NativeSttText.merge(committedText, text)
+              ? accumulator.updateSegment(text)
               : text.trimmingCharacters(in: .whitespacesAndNewlines)
             self.emitResult(emittedText, isFinal: false)
           }
@@ -2766,10 +2833,11 @@ private final class SFSpeechNativeSttSession: NativeSttSession {
   private var recognitionTask: SFSpeechRecognitionTask?
   private var finalizationWorkItem: DispatchWorkItem?
   // committedFormattedText tracks the current recognition task only (used by
-  // uncommittedText). accumulatedText is the full transcript across task
-  // restarts and is the text emitted to Dart when accumulateResults is true.
+  // uncommittedText). accumulator holds the only-increasing baseline plus the
+  // current segment, and is the text emitted to Dart when accumulateResults
+  // is true. v4.4.13：baseline 只增，task 重启/静默 finalize 均不丢前文。
   private var committedFormattedText = ""
-  private var accumulatedText = NativeSttAccumulatedText()
+  private var accumulator = NativeSttTranscriptAccumulator()
   private var pendingFinalText = ""
   private var pendingFormattedText = ""
   private var didNotifyFinished = false
@@ -2839,7 +2907,8 @@ private final class SFSpeechNativeSttSession: NativeSttSession {
       syncOnStateQueue {
         self.recognizer = recognizer
         // A new listen always starts with an empty cumulative transcript.
-        self.accumulatedText.reset()
+        // v4.4.13：整体重开才清零 baseline；task 重启只 beginNewSegment。
+        self.accumulator.reset()
       }
     }
     try await Self.requestMicrophonePermission()
@@ -2976,8 +3045,10 @@ private final class SFSpeechNativeSttSession: NativeSttSession {
     // committed by earlier (possibly restarted) recognition tasks.
     // Partials are previews only: merged() never advances the committed
     // baseline, so repeated partials of one utterance are emitted idempotently.
+    // v4.4.13：segment 用当前 task 的 formattedText 段内刷新；emittedText 恒含
+    // baseline。Dart 侧整段替换，故此处必须投递累积全文而非本段增量。
     let emittedText = accumulateResults
-      ? accumulatedText.merged(with: formattedText)
+      ? accumulator.updateSegment(formattedText)
       : segmentText
     guard !emittedText.isEmpty else { return }
 
@@ -2987,7 +3058,8 @@ private final class SFSpeechNativeSttSession: NativeSttSession {
     if result.isFinal {
       cancelSegmentFinalization()
       if accumulateResults {
-        accumulatedText.commit(emittedText)
+        // finalize 时提升 baseline（只增），随后重启 task 也不丢停顿前全文。
+        accumulator.promoteSegmentToBaseline()
       }
       emitResult(emittedText, isFinal: true)
       commitPendingSegment()
@@ -3005,6 +3077,9 @@ private final class SFSpeechNativeSttSession: NativeSttSession {
     guard !isStopped, isCurrent() else { return }
     stateQueue.async { [weak self] in
       guard let self, !self.isStopped, self.isCurrent() else { return }
+      // 关键时点：final 已把当前段提升进只增的 baseline，这里清空 segment 但
+      // 保留 baseline；新 task 的 formattedString 从第 0 字重来也不会丢前文。
+      self.accumulator.beginNewSegment()
       guard self.engineMutationGate.begin() else { return }
       defer { self.engineMutationGate.end() }
       do {
@@ -3075,10 +3150,10 @@ private final class SFSpeechNativeSttSession: NativeSttSession {
     guard !text.isEmpty else { return }
 
     // pendingFinalText is already the cumulative full text (see
-    // handleRecognitionResult). Commit it so the next restarted task appends
-    // to this text instead of replacing it.
+    // handleRecognitionResult). 静默 finalize 时提升 baseline，后续新 task
+    // 的内容会拼到 baseline 之后，绝不覆盖停顿前的内容。
     if accumulateResults {
-      accumulatedText.commit(text)
+      accumulator.promoteSegmentToBaseline()
     }
     emitResult(text, isFinal: true)
     commitPendingSegment()

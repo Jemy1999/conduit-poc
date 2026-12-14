@@ -1,11 +1,12 @@
 import 'dart:typed_data';
 
+import 'package:conduit/features/chat/services/edge_tts_exception.dart';
 import 'package:conduit/features/chat/services/edge_voice_catalog.dart';
 import 'package:conduit/features/chat/services/emotional_server_speech.dart';
 import 'package:conduit_core/features/chat/server_speech/server_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// 情感语音装饰器测试：覆盖无 delegate 独立合成、失败降级与音色映射。
+/// 情感语音装饰器测试：覆盖独立合成、失败归一化上报、空字节、降级开关与音色映射。
 /// 所有网络调用均通过注入的假合成器替代，测试完全离线。
 void main() {
   const String defaultVoiceId = 'zh-CN-XiaoxiaoNeural';
@@ -32,8 +33,9 @@ void main() {
       expect(result.bytes, <int>[1, 2, 3]);
     });
 
-    test('Edge 合成失败时优先降级到可合成 delegate', () async {
+    test('Edge 合成失败时先上报，再降级到可合成 delegate', () async {
       final delegate = _FakeServerSpeech(canSynthesize: true);
+      final failures = <EdgeTtsException>[];
       final speech = EmotionalServerSpeech(
         delegate,
         synthesizer: ({
@@ -43,14 +45,18 @@ void main() {
         }) async {
           throw StateError('edge failed');
         },
+        onSynthesisFailure: failures.add,
       );
 
       final result = await speech.synthesize('测试降级');
       expect(result.mimeType, 'audio/fallback');
       expect(delegate.synthesizeCalls, 1);
+      expect(failures, hasLength(1));
+      expect(failures.single.code, EdgeTtsFailureCode.unknown);
     });
 
     test('Edge 合成失败且无可用 delegate 时抛出 StateError', () async {
+      final failures = <EdgeTtsException>[];
       final speech = EmotionalServerSpeech(
         null,
         synthesizer: ({
@@ -60,6 +66,7 @@ void main() {
         }) async {
           throw StateError('edge failed');
         },
+        onSynthesisFailure: failures.add,
       );
 
       await expectLater(
@@ -71,6 +78,82 @@ void main() {
             contains('No speech provider'),
           ),
         ),
+      );
+      expect(failures, hasLength(1));
+    });
+
+    test('空字节音频归一化为 emptyAudio 并上报，不再静默降级', () async {
+      final failures = <EdgeTtsException>[];
+      final speech = EmotionalServerSpeech(
+        null,
+        synthesizer: ({
+          required String text,
+          required String voice,
+          required String rate,
+        }) async => Uint8List(0),
+        onSynthesisFailure: failures.add,
+      );
+
+      await expectLater(
+        speech.synthesize('空音频'),
+        throwsA(isA<StateError>()),
+      );
+      expect(failures, hasLength(1));
+      expect(failures.single.code, EdgeTtsFailureCode.emptyAudio);
+      expect(failures.single.message, contains('空音频'));
+    });
+
+    test('fallback 关闭时抛出带失败码的 EdgeTtsException', () async {
+      final speech = EmotionalServerSpeech(
+        _FakeServerSpeech(canSynthesize: true),
+        synthesizer: ({
+          required String text,
+          required String voice,
+          required String rate,
+        }) async {
+          throw StateError('websocket connect timeout');
+        },
+        onSynthesisFailure: (_) {},
+        fallbackToDelegateOnFailure: false,
+      );
+
+      await expectLater(
+        speech.synthesize('严格模式'),
+        throwsA(
+          isA<EdgeTtsException>().having(
+            (error) => error.code,
+            'code',
+            EdgeTtsFailureCode.network,
+          ),
+        ),
+      );
+    });
+
+    test('403 与时钟校准失败分别映射为 auth403 / clockSkew', () async {
+      final codes = <EdgeTtsFailureCode>[];
+      final speech = EmotionalServerSpeech(
+        null,
+        synthesizer: ({
+          required String text,
+          required String voice,
+          required String rate,
+        }) async {
+          if (codes.isEmpty) {
+            throw StateError('HTTP 403 Forbidden');
+          }
+          throw StateError('[CLOCK_CALIBRATION_FAILED] no Date header');
+        },
+        onSynthesisFailure: (failure) => codes.add(failure.code),
+      );
+
+      await expectLater(speech.synthesize('第一次'), throwsA(isA<StateError>()));
+      await expectLater(speech.synthesize('第二次'), throwsA(isA<StateError>()));
+      expect(
+        codes,
+        <EdgeTtsFailureCode>[
+          EdgeTtsFailureCode.auth403,
+          EdgeTtsFailureCode.clockSkew,
+        ],
       );
     });
 
@@ -102,6 +185,29 @@ void main() {
       expect(speech.resolveVoice('不存在的音色'), defaultVoiceId);
       expect(EmotionalServerSpeech.defaultVoice, defaultVoiceId);
       expect(EmotionalServerSpeech.voices, contains(defaultVoiceId));
+    });
+
+    test('本机哨兵音色不调用 Edge TTS，直接走 delegate', () async {
+      var edgeCalls = 0;
+      final delegate = _FakeServerSpeech(canSynthesize: true);
+      final speech = EmotionalServerSpeech(
+        delegate,
+        synthesizer: ({
+          required String text,
+          required String voice,
+          required String rate,
+        }) async {
+          edgeCalls++;
+          return Uint8List(0);
+        },
+      );
+
+      final result = await speech.synthesize(
+        '本机朗读',
+        preferredVoice: EdgeVoiceCatalog.localVoiceId,
+      );
+      expect(edgeCalls, 0);
+      expect(result.mimeType, 'audio/fallback');
     });
   });
 }

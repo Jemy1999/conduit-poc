@@ -683,8 +683,12 @@ class VoiceInputService implements VoiceModeInput {
   }
 
   void _handleNativeSttResult(String text, bool isFinal) {
-    // 问题3：本机 STT 的 partial/final 都是累积全文，纠错后整段替换，
-    // 绝不拼接；相同文本不重复投递，避免 UI 端出现重复乱码。
+    // 契约（v4.4.13，不可破坏）：Swift 端 NativeSttBridge 的 `text` 必须是
+    // 「跨段 baseline ⊕ 当前段去重全文」的累积全文（由
+    // NativeSttTranscriptAccumulator.emittedText 产出），而非本段增量。
+    // 本方法按此契约整段替换 _currentText；若上游误投增量，长按停顿丢前文
+    // 的问题会在此复现且 Dart 侧无法补救。
+    // 相同文本不重复投递，避免 UI 端出现重复乱码。
     final corrected = _transcriptCorrector.correct(text);
     if (corrected == _currentText) {
       if (isFinal) _receivedFinalResult = true;

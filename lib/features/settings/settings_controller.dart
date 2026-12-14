@@ -29,6 +29,7 @@ import 'package:flutter/services.dart' show TextInput;
 import 'package:flutter/widgets.dart';
 
 import '../chat/services/edge_voice_catalog.dart';
+import '../chat/services/edge_tts_exception.dart';
 import '../../core/services/native_sheet_bridge.dart';
 import '../../core/services/native_sheet_hydration_service.dart';
 import '../../core/utils/current_localizations.dart';
@@ -1649,6 +1650,36 @@ class SettingsController {
       await notifier.setTtsDeviceVoiceSelection(selectedId, displayName);
     }
     await _refreshNativeVoiceDetail();
+  }
+
+  /// 语音合成自测入口（供设置 / 调试页按钮调用）。
+  ///
+  /// 直接走一次云端合成，返回成功字节数或归一化失败码，供 QA / 用户一眼判定
+  /// 是否真正跑在云端（而非静默降级本机音）。失败详情同时会由
+  /// EmotionalServerSpeech.onSynthesisFailure 落入调试日志。
+  Future<({bool ok, String message})> runTtsSynthesisSelfTest() async {
+    final settings = ref.read(appSettingsProvider);
+    if (settings.ttsEngine != TtsEngine.server) {
+      return (
+        ok: false,
+        message: '当前为本机语音，请先选择云端音色再自测',
+      );
+    }
+    try {
+      final service = ref.read(textToSpeechServiceProvider);
+      final chunk = await service.synthesizeServerSpeechChunk('语音测试');
+      if (chunk.bytes.isEmpty) {
+        return (ok: false, message: '云端合成成功但音频为空');
+      }
+      return (
+        ok: true,
+        message: '云端合成成功，音频 ${chunk.bytes.length} 字节',
+      );
+    } on EdgeTtsException catch (error) {
+      return (ok: false, message: error.toString());
+    } catch (error) {
+      return (ok: false, message: '语音合成自测失败：$error');
+    }
   }
 }
 

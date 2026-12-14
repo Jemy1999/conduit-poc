@@ -384,7 +384,22 @@ void main() {
               ref.watch,
               ref.watch(selectedModelProvider),
             );
-            return EmotionalServerSpeech(base);
+            return EmotionalServerSpeech(
+              base,
+              // v4.4.13：云端合成失败必须先可见（日志 + 失败码），
+              // 之后再按默认开关降级本机，杜绝「永远本机且零提示」。
+              onSynthesisFailure: (failure) {
+                DebugLogger.error(
+                  'edge-tts-synthesis-failed',
+                  scope: 'tts/edge',
+                  error: failure.cause,
+                  data: <String, Object?>{
+                    'code': failure.code.name,
+                    'message': failure.message,
+                  },
+                );
+              },
+            );
           }),
           // Host ports. `lib/core` declares these without a value so it
           // stays free of Flutter plugins; each host binds its own.

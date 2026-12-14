@@ -2,24 +2,31 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'package:conduit_core/providers/app_providers.dart'
     show apiServiceProvider;
 import 'package:conduit_core/services/api_service.dart' show ApiService;
 
-import '../services/native_image_viewer_bridge.dart'
-    show NativeImageFile, NativeImageViewerBridge;
+import '../services/chat_artifact_preview.dart'
+    show
+        ChatArtifactPreviewData,
+        downloadChatArtifactToTemp,
+        inferContentType,
+        openChatArtifactPreview,
+        safeArtifactFileName;
 
 /// 任务B：回答底部的致学风格产物卡片。
 ///
 /// 深色圆角卡片：左侧彩色格式标记 + 文件名 + 「<文档/文件/图片>产物 · <大小>」
-/// 副标题 + 右侧 ↗。轻点卡片按原格式预览（iOS QuickLook），长按或下载按钮
-/// 弹出保存/分享面板。QuickLook 不可用（平台不支持或失败）时降级到 share_plus。
+/// 副标题 + 右侧 ↗。轻点卡片或右上箭头按原格式**应用内全屏预览**；
+/// 长按或下载按钮弹出保存/分享面板。
+///
+/// v4.4.13：右上箭头此前只是装饰（死区），现已绑定预览；下载三次回退与魔数
+/// 校验下沉至 `chat_artifact_preview.dart`，预览统一走
+/// `FullScreenFilePreviewPage`，不再首选 iOS QuickLook。
 class DownloadableLinkTile extends ConsumerStatefulWidget {
   const DownloadableLinkTile({
     super.key,
@@ -50,11 +57,6 @@ class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
   String? _error;
   String? _notice;
 
-  static String _safeFileName(String raw) {
-    final cleaned = raw.replaceAll(RegExp(r'[\\/:*?"<>|\r\n]'), '_').trim();
-    return cleaned.isEmpty ? 'download' : cleaned;
-  }
-
   /// 17B / 215.3KB / 2.1MB，与致学产物副标题一致。
   static String _readableSize(int bytes) {
     if (bytes < 1024) return '${bytes}B';
@@ -62,12 +64,6 @@ class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
       return '${(bytes / 1024).toStringAsFixed(1)}KB';
     }
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)}MB';
-  }
-
-  static bool _looksLikeBase64(String content) {
-    if (content.length <= 128) return false;
-    final sanitized = content.replaceAll('\n', '');
-    return RegExp(r'^[A-Za-z0-9+/=]+$').hasMatch(sanitized);
   }
 
   /// 依据扩展名给出区分明显的格式标记（文本 T / PDF / Word / Excel …）。
@@ -89,6 +85,7 @@ class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
     }
     if (lower.endsWith('.txt') ||
         lower.endsWith('.md') ||
+        lower.endsWith('.mermaid') ||
         lower.endsWith('.rtf')) {
       return const _LinkFormat('文档', 'T', Color(0xFF8FA3BF));
     }
@@ -116,158 +113,15 @@ class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
     return '${format.kind}产物 · ${_readableSize(bytes)}';
   }
 
-  /// 模型给出的 URL 不可信，非法百分号转义时保留原值，不让下载流程抛错。
-  static String _safeDecode(String value) {
-    try {
-      return Uri.decodeComponent(value);
-    } on FormatException {
-      return value;
-    }
-  }
-
-  /// 严格清洗为最后一段裸文件 id：去 fragment/query、去 /content 后缀，兼容
-  /// /api/v1/files/{id}、/files/{id}、Open WebUI 短 id 与裸 id。返回值已编码，
-  /// 可直接拼进 getFileBytes 的 /api/v1/files/{id}/content，不会带斜杠或 query。
-  static String _fileIdFromUrl(String raw) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return '';
-    final uri = Uri.tryParse(trimmed);
-    String path;
-    if (uri != null && uri.hasScheme) {
-      path = uri.path;
-    } else {
-      path = trimmed.split(RegExp(r'[?#]')).first;
-    }
-    // 兼容以 /content 结尾的下载链接，避免把 "content" 当成文件 id。
-    if (path.endsWith('/content')) {
-      path = path.substring(0, path.length - '/content'.length);
-    }
-    final match = RegExp(r'/(?:api/v1/)?files/([^/]+)').firstMatch(path);
-    final segments = path.split('/').where((s) => s.isNotEmpty).toList();
-    final segment = (match?.group(1) ??
-            (segments.isEmpty ? '' : segments.last))
-        .trim();
-    if (segment.isEmpty) return '';
-    return Uri.encodeComponent(_safeDecode(segment));
-  }
-
-  /// 需要按二进制魔数保真的产物类型（鉴权失败最常见返回 JSON/HTML）。
-  static bool _isBinaryArtifact(String fileName) {
-    final lower = fileName.toLowerCase();
-    return lower.endsWith('.pdf') ||
-        lower.endsWith('.zip') ||
-        lower.endsWith('.docx') ||
-        lower.endsWith('.xlsx') ||
-        lower.endsWith('.pptx');
-  }
-
-  /// 写出前校验魔数，避免把鉴权错误体落盘导致 QuickLook 判不出 UTI、
-  /// 用户感知为「点了没反应」。
-  static void _ensureBinaryLooksRight(List<int> bytes, String fileName) {
-    if (!_isBinaryArtifact(fileName)) return;
-    if (bytes.isEmpty) {
-      throw const FormatException('文件内容为空，无法预览');
-    }
-    final head = String.fromCharCodes(bytes.take(8));
-    final isPdf = fileName.toLowerCase().endsWith('.pdf');
-    final valid = isPdf ? head.startsWith('%PDF') : head.startsWith('PK');
-    if (!valid) {
-      throw FormatException(
-        isPdf
-            ? '下载内容不是有效的 PDF（可能鉴权失败）'
-            : '下载内容不是有效的 Office/压缩包（可能鉴权失败）',
-      );
-    }
-  }
-
-  static bool _isFilesApiUrl(String raw) {
-    final lower = raw.toLowerCase();
-    return lower.contains('/api/v1/files/') || lower.contains('/files/');
-  }
-
-  /// 下载到临时目录，保留原始扩展名（QuickLook 靠扩展名/UTI 判断预览能力）。
-  Future<File> _download() async {
-    final fileName = _safeFileName(widget.name);
-    final directory = await getTemporaryDirectory();
-    final target = File(
-      '${directory.path}/${DateTime.now().microsecondsSinceEpoch}_$fileName',
+  /// 系统分享面板（下载图标 / 预览页底部按钮共用）。
+  Future<void> _share(File file) async {
+    await SharePlus.instance.share(
+      ShareParams(
+        files: <XFile>[
+          XFile(file.path, name: safeArtifactFileName(widget.name)),
+        ],
+      ),
     );
-    final url = widget.url;
-    final api = ref.read(apiServiceProvider);
-    String fileId = _fileIdFromUrl(
-      widget.attachmentId != null && widget.attachmentId!.isNotEmpty
-          ? widget.attachmentId!
-          : url,
-    );
-    // 致学超脑AI：attachmentId 提取不出裸 id 时回退到 URL，避免拼错接口路径。
-    if (fileId.isEmpty) fileId = _fileIdFromUrl(url);
-
-    // 致学超脑AI：服务端文件优先走带鉴权的原始字节接口。PDF/Word/Excel
-    // 不再经过文本或 base64 转换，避免写出损坏文件导致 QuickLook 判不出 UTI。
-    final fromFilesApi =
-        (widget.attachmentId != null && widget.attachmentId!.isNotEmpty) ||
-        _isFilesApiUrl(url);
-    if (fromFilesApi && fileId.isNotEmpty && api is ApiService) {
-      try {
-        final bytes = await api.getFileBytes(fileId);
-        if (bytes.isNotEmpty) {
-          _ensureBinaryLooksRight(bytes, fileName);
-          await target.writeAsBytes(bytes, flush: true);
-          return target;
-        }
-      } catch (_) {
-        // 字节接口不可用（旧服务端等）时降级到下面的路径。
-      }
-    }
-
-    final uri = Uri.tryParse(url);
-    if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
-      final response = await Dio().get<List<int>>(
-        url,
-        options: Options(
-          responseType: ResponseType.bytes,
-          headers: widget.headers ?? const <String, String>{},
-        ),
-      );
-      final bytes = response.data;
-      if (bytes == null || bytes.isEmpty) {
-        throw const FormatException('空文件');
-      }
-      _ensureBinaryLooksRight(bytes, fileName);
-      await target.writeAsBytes(bytes, flush: true);
-      return target;
-    }
-
-    // 实在拿不到字节才降级到文本接口；data URL（图片）按 base64 解码。
-    if (api is! ApiService) {
-      throw const FormatException('文件服务不可用');
-    }
-    final content = await api.getFileContent(fileId.isEmpty ? url : fileId);
-    if (content.isEmpty) {
-      throw const FormatException('空文件');
-    }
-    if (content.startsWith('data:')) {
-      final comma = content.indexOf(',');
-      if (comma > 0 && content.substring(0, comma).contains(';base64')) {
-        await target.writeAsBytes(
-          base64Decode(content.substring(comma + 1).replaceAll('\n', '')),
-          flush: true,
-        );
-        return target;
-      }
-    }
-    if (_looksLikeBase64(content)) {
-      final decoded = base64Decode(content.replaceAll('\n', ''));
-      _ensureBinaryLooksRight(decoded, fileName);
-      await target.writeAsBytes(decoded, flush: true);
-    } else {
-      // 致学超脑AI：二进制附件绝不能写出纯文本错误体。
-      if (_isBinaryArtifact(fileName)) {
-        throw const FormatException('下载内容不是有效的二进制文件（可能鉴权失败）');
-      }
-      await target.writeAsString(content, flush: true);
-    }
-    return target;
   }
 
   Future<void> _run({required bool preview}) async {
@@ -278,34 +132,43 @@ class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
       _notice = null;
     });
     try {
-      final file = await _download();
+      final candidate = ref.read(apiServiceProvider);
+      final api = candidate is ApiService ? candidate : null;
+      final file = await downloadChatArtifactToTemp(
+        url: widget.url,
+        fileName: widget.name,
+        attachmentId: widget.attachmentId,
+        headers: widget.headers,
+        api: api,
+      );
       if (!mounted) return;
 
       if (preview) {
-        // 任务B：原格式预览走 iOS QuickLook，而不是分享面板。
-        final shown = await NativeImageViewerBridge.instance.present(
-          files: [
-            NativeImageFile(path: file.path, title: _safeFileName(widget.name)),
-          ],
-          initialIndex: 0,
+        // v4.4.13：应用内全屏预览（.md/.html/.txt/.mermaid/.pdf/图片均可点开）。
+        final contentType = inferContentType(widget.name);
+        final bytes = await file.readAsBytes();
+        if (!mounted) return;
+        final text = contentType.startsWith('text/')
+            ? utf8.decode(bytes, allowMalformed: true)
+            : null;
+        await openChatArtifactPreview(
+          context,
+          ChatArtifactPreviewData(
+            file: file,
+            bytes: bytes,
+            contentType: contentType,
+            text: text,
+          ),
+          fileName: safeArtifactFileName(widget.name),
+          onShare: () => unawaited(_share(file)),
+          onDownload: () => unawaited(_share(file)),
         );
-        if (shown) {
-          if (mounted) setState(() => _notice = '已按原格式打开');
-          return;
-        }
-        // QuickLook 不可用/失败：降级到系统分享面板。
+        if (mounted) setState(() => _notice = '已打开应用内预览');
+        return;
       }
 
-      await SharePlus.instance.share(
-        ShareParams(
-          files: <XFile>[XFile(file.path, name: _safeFileName(widget.name))],
-        ),
-      );
-      if (mounted) {
-        setState(
-          () => _notice = preview ? '已打开分享面板，可保存到文件' : '已下载并可保存',
-        );
-      }
+      await _share(file);
+      if (mounted) setState(() => _notice = '已下载并可保存');
     } catch (error) {
       if (mounted) {
         setState(() => _error = '下载失败：${error.toString().trim()}');
@@ -426,12 +289,18 @@ class _DownloadableLinkTileState extends ConsumerState<DownloadableLinkTile> {
                         ),
                       ),
                     ),
-                    const Padding(
-                      padding: EdgeInsets.all(6),
-                      child: Icon(
-                        Icons.open_in_new,
-                        color: Color(0xFF7FB3FF),
-                        size: 18,
+                    // v4.4.13：右上箭头此前只是 Padding+Icon 装饰（死区），
+                    // 现绑定与卡片本体一致的预览入口，保证「点箭头能打开」。
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => unawaited(_run(preview: true)),
+                      child: const Padding(
+                        padding: EdgeInsets.all(6),
+                        child: Icon(
+                          Icons.open_in_new,
+                          color: Color(0xFF7FB3FF),
+                          size: 18,
+                        ),
                       ),
                     ),
                   ],
