@@ -5032,4 +5032,65 @@ final class NativeSttTextMergeTests: XCTestCase {
     )
     XCTAssertEqual(NativeSttText.normalizeForComparison("你 好，世界！"), "你好世界")
   }
+
+  // MARK: - 粘贴文字不得被识别为文档附件（v4.4.15）
+  //
+  // 从网页/Safari/备忘录「拷贝」文字时，剪贴板会同时注册 rtf / html /
+  // utf8-plain-text 等“文字表示”。它们都 conforms(to: .text)，必须在
+  // documentRepresentation 的 UTI 层被排除，回落到 Flutter 原生纯文本粘贴
+  // （自动去格式），而不是落地成「粘贴文件.rtf」附件。
+
+  func testDocumentRepresentationRejectsTextRepresentations() {
+    let provider = NSItemProvider()
+    for identifier in [
+      "public.rtf",
+      "public.html",
+      "public.utf8-plain-text",
+      "public.plain-text",
+      "public.text",
+    ] {
+      provider.registerItem(forTypeIdentifier: identifier) { completion, _, _ in
+        completion?("复制的文字" as NSString, nil)
+      }
+    }
+    XCTAssertNil(
+      NativePasteBridge.documentRepresentation(for: provider),
+      "文字的各种表示形式不应生成文档附件"
+    )
+  }
+
+  func testDocumentRepresentationKeepsRealFiles() {
+    // 系统分享菜单「拷贝」的真实文件带 public.file-url → 走 fallback 仍为附件。
+    let fileURLProvider = NSItemProvider(
+      item: URL(fileURLWithPath: "/tmp/report.docx") as NSURL,
+      typeIdentifier: "public.file-url"
+    )
+    let fileURLDocument = NativePasteBridge.documentRepresentation(
+      for: fileURLProvider
+    )
+    XCTAssertNotNil(fileURLDocument)
+    XCTAssertEqual(fileURLDocument?.identifier, "public.file-url")
+    XCTAssertEqual(fileURLDocument?.fileExtension, "dat")
+
+    // 具体文档 UTI（docx）即便与文字表示同时注册，也必须识别为附件。
+    let documentProvider = NSItemProvider()
+    documentProvider.registerItem(
+      forTypeIdentifier: "org.openxmlformats.wordprocessingml.document"
+    ) { completion, _, _ in
+      completion?(Data() as NSData, nil)
+    }
+    documentProvider.registerItem(forTypeIdentifier: "public.rtf") {
+      completion, _, _ in
+      completion?("富文本" as NSString, nil)
+    }
+    let document = NativePasteBridge.documentRepresentation(
+      for: documentProvider
+    )
+    XCTAssertNotNil(document)
+    XCTAssertEqual(
+      document?.identifier,
+      "org.openxmlformats.wordprocessingml.document"
+    )
+    XCTAssertEqual(document?.fileExtension, "docx")
+  }
 }

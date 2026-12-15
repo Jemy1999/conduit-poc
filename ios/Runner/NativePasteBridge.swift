@@ -145,6 +145,9 @@ final class NativePasteDeliveryStore {
         "bmp", "gif", "heic", "heif", "jpg", "png", "tiff", "webp",
         // 文档类粘贴（微信/WPS「拷贝」后的 public.file-url / 具体文档 UTI）。
         // 与 ClipboardAttachmentService 的扩展名/mime 映射保持一致。
+        // rtf/txt/md/csv/json/xml/log 等文本扩展名只服务于"真实文件"
+        // （带 file-url 或具体文档 UTI）；复制文字的文字表示由
+        // documentRepresentation 的 `conforms(to: .text)` 在 UTI 层排除。
         "pdf", "txt", "text", "md", "csv", "json", "xml", "rtf", "log",
         "doc", "docx", "xls", "xlsx", "ppt", "pptx",
         "pages", "numbers", "key", "zip", "dat",
@@ -1032,7 +1035,9 @@ final class NativePasteBridge: NativePasteHostApi {
     /// `public.file-url` 只会得到一个写着临时路径的小 plist。
     /// 同时读取 `provider.suggestedName` 作为真实展示名，物理落地名仍由
     /// `stagingURL` 用 UUID 生成，确保多次粘贴不覆盖。
-    private static func documentRepresentation(
+    /// `internal` 可见性供 `@testable import Runner` 的单测直接断言文字表示
+    /// 不会被识别为文档附件；运行时行为与 `private` 时完全一致。
+    static func documentRepresentation(
         for provider: NSItemProvider
     ) -> (
         identifier: String,
@@ -1046,6 +1051,13 @@ final class NativePasteBridge: NativePasteHostApi {
                   !type.isDynamic,
                   type.conforms(to: .data),
                   !type.conforms(to: .image),
+                  // 文字的表示形式（public.rtf / public.html /
+                  // public.plainText / public.utf8PlainText / public.text 等）
+                  // 都属于 .text 家族。即使扩展名命中允许列表（rtf/txt/...），
+                  // 它们也只是"文字的一种编码"，不是用户拷贝的真实文件。
+                  // 在 UTI 层统一排除后，sources 为空 → resolve(false) →
+                  // 回落到 Flutter 原生纯文本粘贴（自动去格式）。
+                  !type.conforms(to: .text),
                   let fileExtension = type.preferredFilenameExtension,
                   NativePasteDeliveryStore.allowedExtensions.contains(
                     fileExtension.lowercased()
