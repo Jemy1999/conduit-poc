@@ -396,28 +396,59 @@ Map<String, dynamic>? _displayedFileEntry(Map<String, dynamic> parsed) {
 ///    包括嵌在 `output`/`content` JSON 文本中的 files。
 ///
 /// 每条返回 `{id, name, filename, url, content_type?, size?}`，字段与
+/// 工具条目里可能承载产物的容器字段名。Open WebUI 各版本与第三方工具
+/// 写法不一，v4.4.15 补齐 0.14.x 常见别名，统一由 [generatedChatFiles] 扫描。
+const List<String> _generatedFileContainerKeys = <String>[
+  'files',
+  'file',
+  'output_files',
+  'outputFiles',
+  'generated_files',
+  'generatedFiles',
+  'created_files',
+  'result_files',
+  'saved_files',
+  'artifacts',
+  'images',
+  'videos',
+  'attachments',
+];
+
+/// 工具结果里可能嵌着 payload / 文件的字段名（含 0.14.x 的 response/message）。
+const List<String> _generatedPayloadKeys = <String>[
+  'output',
+  'content',
+  'result',
+  'data',
+  'payload',
+  'metadata',
+  'meta',
+  'text',
+  'response',
+  'message',
+  'tool_result',
+  'toolResult',
+];
+
 /// [displayedChatFiles] 对齐，供 UI 与三来源统一去重。
 List<Map<String, dynamic>> generatedChatFiles(List<dynamic>? output) {
   if (output == null || output.isEmpty) return const <Map<String, dynamic>>[];
 
-  final results = <String, Map<String, dynamic>>{};
-  final resultItems = <Map<String, dynamic>>[];
-  for (final item in output) {
-    if (item is! Map) continue;
-    final type = item['type']?.toString();
-    if (type == 'function_call_output' || type == 'custom_tool_call_output') {
-      final result = _coerceJsonMap(item);
-      resultItems.add(result);
-      final callId = result['call_id']?.toString() ?? result['id']?.toString();
-      if (callId != null && callId.isNotEmpty) results[callId] = result;
-    }
-  }
-
   final files = <Map<String, dynamic>>[];
   final seen = <String>{};
 
+  void addFile(Map<String, dynamic> entry) {
+    final file = _generatedChatFile(entry);
+    if (file == null) return;
+    final identity = _fileIdentity(file);
+    if (identity.isEmpty || !seen.add(identity)) return;
+    files.add(file);
+  }
+
   void collect(Object? raw, {int depth = 0}) {
-    if (depth > 8) return;
+    // v4.4.15：产物可能被多层 payload 包裹（message > metadata > tool_result
+    // > output > input_text > JSON），深度上限从 8 提到 12 以覆盖真实链路。
+    if (depth > 12) return;
     if (raw == null) return;
     if (raw is String) {
       final decoded = _jsonValue(raw);
@@ -432,73 +463,95 @@ List<Map<String, dynamic>> generatedChatFiles(List<dynamic>? output) {
     }
     if (raw is! Map) return;
     final map = _coerceJsonMap(raw);
-    // 文件容器字段：Open WebUI 各版本/工具可能用不同名字。
-    for (final key in const <String>[
-      'files',
-      'file',
-      'output_files',
-      'generated_files',
-      'artifacts',
-      'images',
-      'videos',
-      'attachments',
-    ]) {
+
+    // 关键：任一 Map（不只工具结果）只要带 files 类字段，其文件都要收下。
+    // v4.4.14 只从 output 顶层条目取固定字段，遗漏了嵌套 payload 里的
+    // files（如消息 content 的 function_call_output 包着的产物）。
+    for (final key in _generatedFileContainerKeys) {
+      if (!map.containsKey(key)) continue;
       for (final entry in _generatedFileEntries(map[key])) {
-        final file = _generatedChatFile(entry);
-        if (file == null) continue;
-        final identity = _fileIdentity(file);
-        if (identity.isEmpty || !seen.add(identity)) continue;
-        files.add(file);
+        addFile(entry);
       }
     }
+
+    // 单个文件描述符可能直接出现在数组里（code_interpreter 的 files 元素、
+    // display_file 的返回项），而不是被某个 files 键包住；collect(List) 把
+    // 它们逐个送进来时要能就地归一化，否则整块丢失。
+    if (_looksLikeFileDescriptor(map)) addFile(map);
+
     // 工具结果常把 payload 嵌在 output/content/result 的文本里。
     // 工具结果的正文常是 [{type: input_text, text: '<json>'}]；漏掉 text
     // 会让真实产物整块丢失（AI 说“附件在下面”却没有卡片）。
-    for (final key in const <String>[
-      'output',
-      'content',
-      'result',
-      'data',
-      'payload',
-      'metadata',
-      'meta',
-      'text',
-    ]) {
+    for (final key in _generatedPayloadKeys) {
       if (!map.containsKey(key)) continue;
       collect(map[key], depth: depth + 1);
     }
   }
 
+  // 直接遍历整个 output：每个条目都交给 collect，由它递归任意层级后统一
+  // 收文件。旧实现只扫 output 顶层的一串固定字段，任何一层包装（例如
+  // function_call_output 的 output 数组里 [{type: input_text, text:<json>}]
+  // 再嵌 files）只要字段名不在白名单里就整块漏掉。
+  // 顶层每个条目都递归，配对调用/结果条目都在 output 内，无需按 call_id 配对。
   for (final item in output) {
-    if (item is! Map) continue;
-    final map = _coerceJsonMap(item);
-    final callId = map['call_id']?.toString() ?? map['id']?.toString();
-    // code_interpreter / 任意工具条目自带的 files；arguments 是模型输入，
-    // 不是产物，不参与扫描。
-    for (final key in const <String>[
-      'files',
-      'file',
-      'output_files',
-      'artifacts',
-      'images',
-      'videos',
-      'attachments',
-      'generated_files',
-      'output',
-      'result',
-      'text',
-    ]) {
-      if (map.containsKey(key)) collect(map[key]);
-    }
-    final result = callId != null ? results[callId] : null;
-    if (result != null) collect(result);
-  }
-
-  // 没有配对调用条目的工具结果同样可能携带产物。
-  for (final result in resultItems) {
-    collect(result);
+    collect(item);
   }
   return files;
+}
+
+/// 判断一个 Map 是否本身就是一个文件描述符（而非带 files 的容器或工具条目）。
+///
+/// 以前 collect 只在遇到 files 容器字段时才归一化文件；当文件描述符作为
+/// 裸元素出现在数组里（code_interpreter 的 files 元素、工具结果直接返回的
+/// 文件项）时会被跳过。这里用「有文件名 + 有 id/url 之一」识别它们，
+/// 并排除消息/工具条目本身，避免误收。
+bool _looksLikeFileDescriptor(Map<String, dynamic> map) {
+  final type = map['type']?.toString();
+  if (type == 'message' ||
+      type == 'reasoning' ||
+      type == 'function_call' ||
+      type == 'function_call_output' ||
+      type == 'custom_tool_call' ||
+      type == 'custom_tool_call_output' ||
+      type == 'code_interpreter' ||
+      type == 'open_webui:code_interpreter' ||
+      type == 'web_search_call' ||
+      type == 'file_search_call' ||
+      type == 'computer_call' ||
+      type == 'image_generation_call' ||
+      type == 'open_webui:context_compaction' ||
+      type == 'input_text' ||
+      type == 'output_text' ||
+      type == 'input_image' ||
+      type == 'output_image') {
+    return false;
+  }
+  // 工具条目的 arguments 是模型输入，不是文件；带此键的都不是描述符。
+  if (map.containsKey('arguments')) return false;
+  // 与 displayedChatFiles 语义一致：不存在的文件、terminal 的文件不是聊天产物。
+  if (map['exists'] == false) return false;
+  final source = map['source']?.toString();
+  if (source != null && source.isNotEmpty && source != 'open_webui') {
+    return false;
+  }
+
+  final hasName = map['filename'] != null ||
+      map['file_name'] != null ||
+      map['name'] != null;
+  final hasLocator = map['id'] != null ||
+      map['file_id'] != null ||
+      map['fileId'] != null ||
+      map['attachment_id'] != null ||
+      map['output_file_id'] != null ||
+      map['url'] != null ||
+      map['path'] != null ||
+      map['file_path'] != null ||
+      map['full_path'] != null ||
+      map['download_url'] != null ||
+      map['href'] != null ||
+      map['link'] != null ||
+      map['file'] is Map;
+  return hasName && hasLocator;
 }
 
 /// 产物去重的统一身份：优先文件 id，其次去掉 query/fragment 的 URL。

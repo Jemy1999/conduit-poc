@@ -143,5 +143,116 @@ void main() {
         isEmpty,
       );
     });
+
+    // v4.4.15：以下覆盖用户实测“AI 生成 Excel/PPT 后说附件在下面却无卡片”
+    // 的多种真实返回形态，确保 filesArray 非空从而触发现有卡片 UI。
+
+    test('output 数组里裸文件描述符（无 files 键包裹）也被收下', () {
+      final output = <dynamic>[
+        <String, dynamic>{
+          'type': 'function_call_output',
+          'call_id': 'call_bare',
+          'output': <dynamic>[
+            <String, dynamic>{
+              'type': 'input_text',
+              'text': '已完成',
+            },
+            <String, dynamic>{
+              'id': 'f-bare',
+              'filename': '季度汇报.xlsx',
+              'url': '/api/v1/files/f-bare/content',
+            },
+          ],
+        },
+      ];
+      final files = generatedChatFiles(output);
+      expect(files.map((file) => file['id']), contains('f-bare'));
+      expect(
+        files.firstWhere((file) => file['id'] == 'f-bare')['filename'],
+        '季度汇报.xlsx',
+      );
+    });
+
+    test('files 被多层包裹（message > content > output > input_text JSON）仍能解析', () {
+      final nested = jsonEncode(<String, dynamic>{
+        'output': <dynamic>[
+          <String, dynamic>{
+            'type': 'input_text',
+            'text': jsonEncode(<String, dynamic>{
+              'generated_files': <dynamic>[
+                <String, dynamic>{
+                  'file_id': 'f-deep',
+                  'file_name': '方案.pptx',
+                  'size': 4096,
+                },
+              ],
+            }),
+          },
+        ],
+      });
+      final output = <dynamic>[
+        <String, dynamic>{
+          'type': 'message',
+          'role': 'assistant',
+          'content': <dynamic>[
+            <String, dynamic>{'type': 'output_text', 'text': '附件在下面'},
+          ],
+          'metadata': <String, dynamic>{'tool_result': nested},
+        },
+      ];
+      final files = generatedChatFiles(output);
+      expect(files.map((file) => file['id']), contains('f-deep'));
+      final deep = files.firstWhere((file) => file['id'] == 'f-deep');
+      expect(deep['filename'], '方案.pptx');
+      expect(deep['url'], '/api/v1/files/f-deep/content');
+    });
+
+    test('0.14.x 新字段名 created_files / outputFiles 也被识别', () {
+      final output = <dynamic>[
+        <String, dynamic>{
+          'type': 'function_call',
+          'name': 'make_slides',
+          'created_files': <dynamic>[
+            <String, dynamic>{'id': 'f-new', 'filename': 'deck.pptx'},
+          ],
+        },
+        <String, dynamic>{
+          'type': 'custom_tool_call_output',
+          'call_id': 'c-new',
+          'outputFiles': <dynamic>[
+            <String, dynamic>{'id': 'f-new2', 'filename': 'sheet.xlsx'},
+          ],
+        },
+      ];
+      expect(
+        generatedChatFiles(output).map((file) => file['id']),
+        <String>['f-new', 'f-new2'],
+      );
+    });
+
+    test('display_file 结果即使调用条目缺失也能由 generatedChatFiles 兜底', () {
+      final output = <dynamic>[
+        <String, dynamic>{
+          'type': 'function_call_output',
+          'call_id': 'c-display',
+          'output': <dynamic>[
+            <String, dynamic>{
+              'type': 'input_text',
+              'text': jsonEncode(<String, dynamic>{
+                'type': 'file',
+                'source': 'open_webui',
+                'exists': true,
+                'displayed': true,
+                'path': '/api/v1/files/f-disp/content',
+                'name': '合同.pdf',
+                'content_type': 'application/pdf',
+              }),
+            },
+          ],
+        },
+      ];
+      final files = generatedChatFiles(output);
+      expect(files.map((file) => file['id']), contains('f-disp'));
+    });
   });
 }

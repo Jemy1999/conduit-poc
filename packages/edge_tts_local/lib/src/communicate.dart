@@ -189,7 +189,6 @@ class Communicate {
     final connectionId = generateUuidHex();
     final requestId = generateUuidHex();
     final gec = generateSecMsGec();
-    final muid = generateMuid();
 
     final wsUrlString = '$wssUrl?TrustedClientToken=$trustedClientToken'
         '&ConnectionId=$connectionId'
@@ -200,13 +199,14 @@ class Communicate {
     try {
       // Use a custom HttpClient with no default User-Agent to prevent
       // dart:io from adding "Dart/x.x (dart:io)" alongside our custom one.
+      // 返工修正：edge-tts 7.4.2 的 headers_with_muid() 在合成握手时仍会
+      // 发送 Cookie: muid=<值>;。上一版误以为 v2 鉴权不再需要该 Cookie 并
+      // 将其移除，是错误方向，这里恢复，与 7.4.2 对齐。
       final httpClient = HttpClient()..userAgent = null;
+      final muid = generateMuid();
       ws = await WebSocket.connect(
         wsUrlString,
-        headers: {
-          ...wssHeaders,
-          'Cookie': 'muid=$muid;',
-        },
+        headers: {...wssHeaders, 'Cookie': 'muid=$muid;'},
         compression: CompressionOptions.compressionDefault,
         customClient: httpClient,
       );

@@ -1,7 +1,9 @@
 const String trustedClientToken = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
 const String chromiumFullVersion = '143.0.3650.75';
 const String chromiumMajorVersion = '143';
-const String secMsGecVersion = '1-$chromiumFullVersion';
+/// v4.4.15：微软已将 GEC 校验方案从 `1-` 升级到 `2-`，旧前缀一律 403。
+/// 与 edge-tts 7.4.2 的 constants.py 对齐。
+const String secMsGecVersion = '2-$chromiumFullVersion';
 
 const String baseUrl =
     'speech.platform.bing.com/consumer/speech/synthesize/readaloud';
@@ -23,11 +25,14 @@ const Map<String, String> baseHeaders = {
   'Accept-Language': 'en-US,en;q=0.9',
 };
 
+/// v4.4.15：对齐 edge-tts 7.4.2 的 WSS_HEADERS（新增 Sec-WebSocket-Version:
+/// 13，不带 Cookie）。Cookie 由 synthesize 的握手单独处理，这里保持纯净。
 const Map<String, String> wssHeaders = {
   ...baseHeaders,
   'Pragma': 'no-cache',
   'Cache-Control': 'no-cache',
   'Origin': 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
+  'Sec-WebSocket-Version': '13',
 };
 
 const Map<String, String> voiceHeaders = {
