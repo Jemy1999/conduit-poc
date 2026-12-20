@@ -371,6 +371,7 @@ class ApiService extends _ApiServiceBase
     super.authToken,
     super.suppressCookieCustomHeader,
     super.shouldSuppressCookieCustomHeader,
+    super.cookieSessionMode,
     super.publicHealthAddressResolver,
     super.publicHealthSocketConnector,
     super.publicHealthSocketUpgrader,

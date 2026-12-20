@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:checks/checks.dart';
 import 'package:conduit/features/auth/views/sso_auth_page.dart';
+import 'package:conduit_core/models/backend_config.dart';
+import 'package:conduit_core/models/server_config.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -194,6 +196,94 @@ void main() {
         ),
         isFalse,
       );
+    });
+  });
+
+  group('ssoSessionCookieValue', () {
+    test('prefers the primary token cookie over the legacy fallback', () {
+      check(
+        ssoSessionCookieValue({
+          'token': 'jwt-abc-123',
+          'owui-session': 'legacy-session',
+        }),
+      ).equals('jwt-abc-123');
+    });
+
+    test('falls back to the legacy owui-session cookie', () {
+      check(
+        ssoSessionCookieValue({
+          'owui-session': 'session-abc-123',
+          'other': 'value',
+        }),
+      ).equals('session-abc-123');
+    });
+
+    test('falls back when the primary token cookie is empty', () {
+      check(
+        ssoSessionCookieValue({
+          'token': '   ',
+          'owui-session': 'legacy-session',
+        }),
+      ).equals('legacy-session');
+    });
+
+    test('matches cookie names case-insensitively and trims values', () {
+      check(ssoSessionCookieValue({'TOKEN': '  jwt-x  '})).equals('jwt-x');
+      check(
+        ssoSessionCookieValue({'OWUI-SESSION': '  session-x  '}),
+      ).equals('session-x');
+    });
+
+    test('returns null when the cookies are absent or empty', () {
+      check(ssoSessionCookieValue({'token': '   '})).isNull();
+      check(ssoSessionCookieValue({'owui-session': '   '})).isNull();
+      check(ssoSessionCookieValue(const {})).isNull();
+    });
+  });
+
+  group('shouldCaptureSsoSessionCookie', () {
+    test('captures for 0.14.1 and newer', () {
+      check(shouldCaptureSsoSessionCookie('0.14.1')).isTrue();
+      check(shouldCaptureSsoSessionCookie('0.14.2')).isTrue();
+      check(shouldCaptureSsoSessionCookie('v0.14.2')).isTrue();
+    });
+
+    test('does not capture on older servers', () {
+      check(shouldCaptureSsoSessionCookie('0.14.0')).isFalse();
+      check(shouldCaptureSsoSessionCookie('0.13.6')).isFalse();
+    });
+
+    test('fails open on an unknown version', () {
+      check(shouldCaptureSsoSessionCookie(null)).isTrue();
+      check(shouldCaptureSsoSessionCookie('main')).isTrue();
+    });
+  });
+
+  group('ssoServerVersion', () {
+    const config = ServerConfig(id: 'srv-1', name: 'n', url: 'https://x');
+
+    test('accepts a backend config tagged with the same server', () {
+      check(
+        ssoServerVersion(
+          config,
+          const BackendConfig(serverId: 'srv-1', version: '0.14.2'),
+        ),
+      ).equals('0.14.2');
+    });
+
+    test('rejects a backend config tagged with another server', () {
+      check(
+        ssoServerVersion(
+          config,
+          const BackendConfig(serverId: 'srv-2', version: '0.9.0'),
+        ),
+      ).isNull();
+    });
+
+    test('rejects an untagged backend config', () {
+      check(
+        ssoServerVersion(config, const BackendConfig(version: '0.14.2')),
+      ).isNull();
     });
   });
 

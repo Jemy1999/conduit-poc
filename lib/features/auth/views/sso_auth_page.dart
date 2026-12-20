@@ -8,14 +8,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/auth/native_cookie_manager.dart';
 import '../../../platform/webview_cookie_helper.dart';
 
 import 'package:conduit_core/auth/webview_origin.dart';
+import 'package:conduit_core/models/backend_config.dart';
 import 'package:conduit_core/models/server_config.dart';
 
 import 'package:conduit_core/providers/app_providers.dart';
 
 import 'package:conduit_core/utils/debug_logger.dart';
+import 'package:conduit_core/utils/server_version_compat.dart';
 
 import '../../../shared/theme/theme_extensions.dart';
 import '../../../shared/widgets/conduit_components.dart';
@@ -107,6 +110,57 @@ int? nextSsoAuthRefreshGeneration({
 }) => tokenCaptureStarted || sessionResetInProgress
     ? null
     : currentGeneration + 1;
+
+/// The httpOnly cookie Open WebUI 0.14.2+ uses for session authentication.
+///
+/// Its value is a JWT that the native cookie store can read even though the
+/// WebView's `document.cookie` cannot.
+@visibleForTesting
+const String ssoSessionCookieName = 'token';
+
+/// The 0.14.1 session cookie, kept as a fallback for older servers.
+@visibleForTesting
+const String legacySsoSessionCookieName = 'owui-session';
+
+/// Extracts the Open WebUI session cookie value from a cookie map.
+///
+/// The primary `token` cookie (0.14.2+) wins over the legacy `owui-session`
+/// cookie (0.14.1). Cookie names are matched case-insensitively and the value
+/// is trimmed; returns null when neither cookie is present or both are empty.
+/// Kept pure so cookie recognition can be unit tested without a WebView or
+/// native channel.
+@visibleForTesting
+String? ssoSessionCookieValue(Map<String, String> cookies) {
+  const names = [ssoSessionCookieName, legacySsoSessionCookieName];
+  for (final name in names) {
+    for (final entry in cookies.entries) {
+      if (entry.key.toLowerCase() == name) {
+        final value = entry.value.trim();
+        if (value.isNotEmpty) return value;
+      }
+    }
+  }
+  return null;
+}
+
+/// Whether the server version calls for session-cookie SSO capture.
+///
+/// Servers at or above [ServerVersionCompat.authSessionsVersion] use the
+/// httpOnly `token` cookie and no longer expose a JWT to the WebView, so token
+/// capture must be followed by a native cookie read. Unknown versions fail open.
+@visibleForTesting
+bool shouldCaptureSsoSessionCookie(String? serverVersion) =>
+    ServerVersionCompat.usesSessionAuth(serverVersion);
+
+/// Reads the cached backend version for [config] only when its server id
+/// matches, so a version from another server cannot misroute this SSO flow.
+@visibleForTesting
+String? ssoServerVersion(
+  ServerConfig config,
+  BackendConfig? backendConfig,
+) => backendConfig != null && backendConfig.serverId == config.id
+    ? backendConfig.version
+    : null;
 
 /// SSO Authentication page that uses a WebView to handle OAuth/OIDC flows.
 ///
@@ -522,7 +576,76 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
       );
     }
 
-    return false;
+    // Strategy 3: Open WebUI 0.14.2+ keeps the SSO session in an httpOnly
+    // `token` cookie and no longer writes a JWT the WebView can read.
+    // Read it from the native cookie store and sign in by cookie instead.
+    return _attemptSessionCookieCapture(uri, attemptId: attemptId);
+  }
+
+  /// Attempts to capture the Open WebUI httpOnly session cookie (0.14.2+).
+  ///
+  /// Reached only when the plaintext-JWT strategies found nothing. The native
+  /// cookie store can read httpOnly cookies that WebView JavaScript cannot.
+  /// All origin/lifecycle fences are shared with the token path.
+  Future<bool> _attemptSessionCookieCapture(
+    Uri uri, {
+    required int attemptId,
+  }) async {
+    final serverUrl = _serverUrl;
+    if (serverUrl == null || !mounted || _sessionResetInProgress) return false;
+    if (attemptId != _captureAttemptId) return false;
+    if (!isTrustedSsoTokenCaptureUrl(
+          pageUrl: uri.toString(),
+          serverUrl: serverUrl,
+        ) ||
+        !await _captureAttemptOwnsTrustedOrigin(attemptId)) {
+      return false;
+    }
+
+    final config = _ssoServerConfig;
+    final version = config == null
+        ? ref.read(backendConfigProvider).value?.version
+        : ssoServerVersion(
+            config,
+            ref.read(backendConfigProvider).value,
+          );
+    if (!shouldCaptureSsoSessionCookie(version)) {
+      DebugLogger.auth(
+        'Server version predates session-cookie SSO; skipping cookie capture',
+        scope: 'auth/sso',
+      );
+      return false;
+    }
+
+    try {
+      final cookies = await NativeCookieManager.getCookiesForUrl(
+        '$serverUrl/',
+      );
+      if (!await _captureAttemptOwnsTrustedOrigin(attemptId)) return false;
+
+      final sessionValue = ssoSessionCookieValue(cookies);
+      if (sessionValue == null) {
+        DebugLogger.auth(
+          'No Open WebUI session cookie found yet',
+          scope: 'auth/sso',
+        );
+        return false;
+      }
+
+      DebugLogger.auth(
+        'Found Open WebUI httpOnly session cookie',
+        scope: 'auth/sso',
+      );
+      await _handleSessionCookie(sessionValue, cookies);
+      return true;
+    } catch (e) {
+      DebugLogger.log(
+        'Session cookie read failed during auth flow',
+        scope: 'auth/sso',
+        data: {'errorType': e.runtimeType.toString()},
+      );
+      return false;
+    }
   }
 
   Future<bool> _captureAttemptOwnsTrustedOrigin(int attemptId) async {
@@ -626,6 +749,61 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
     } catch (e) {
       DebugLogger.error(
         'sso-token-handling-failed',
+        scope: 'auth/sso',
+        data: {'errorType': e.runtimeType.toString()},
+      );
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString();
+        _isLoading = false;
+        _tokenCaptured = false;
+      });
+    }
+  }
+
+  /// Completes SSO from a captured httpOnly session cookie.
+  ///
+  /// The cookie value is passed as an opaque credential; the auth manager
+  /// merges the full cookie set into the server's headers and validates the
+  /// session with `/api/v1/auths/` before publishing an authenticated state.
+  Future<void> _handleSessionCookie(
+    String sessionValue,
+    Map<String, String> cookies,
+  ) async {
+    if (_tokenCaptured || !mounted || _sessionResetInProgress) return;
+
+    DebugLogger.auth('Handling captured SSO session cookie', scope: 'auth/sso');
+    _tokenCaptured = true;
+
+    setState(() {
+      _isLoading = true;
+    });
+
+    // Capture localized error message before async gap
+    final ssoFailedMessage = AppLocalizations.of(context)!.ssoAuthFailed;
+
+    try {
+      final authActions = ref.read(authActionsProvider);
+      final success = await authActions.loginWithSessionCookie(
+        cookies: cookies,
+        sessionToken: sessionValue,
+        expectedServerConfig: _ssoServerConfig,
+      );
+
+      if (!mounted) return;
+
+      if (!success) {
+        setState(() {
+          _error = ssoFailedMessage;
+          _isLoading = false;
+          _tokenCaptured = false;
+        });
+      }
+      // On success the router redirects to the authenticated area, exactly as
+      // in _handleToken; no explicit context.go() here avoids race conditions.
+    } catch (e) {
+      DebugLogger.error(
+        'sso-session-cookie-handling-failed',
         scope: 'auth/sso',
         data: {'errorType': e.runtimeType.toString()},
       );

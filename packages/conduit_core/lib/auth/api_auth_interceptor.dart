@@ -53,6 +53,7 @@ class ApiAuthInterceptor extends Interceptor {
   final Map<String, String> customHeaders;
   bool _suppressCookieCustomHeader;
   final bool Function()? _shouldSuppressCookieCustomHeader;
+  final bool? _cookieSessionModeOverride;
 
   // Callbacks for auth events
   void Function(AuthFailureKind kind)? onAuthTokenInvalid;
@@ -102,10 +103,12 @@ class ApiAuthInterceptor extends Interceptor {
     this.customHeaders = const {},
     bool suppressCookieCustomHeader = false,
     bool Function()? shouldSuppressCookieCustomHeader,
+    bool? cookieSessionMode,
   }) : _serverUri = Uri.parse(serverUrl),
        _authToken = authToken,
        _suppressCookieCustomHeader = suppressCookieCustomHeader,
-       _shouldSuppressCookieCustomHeader = shouldSuppressCookieCustomHeader;
+       _shouldSuppressCookieCustomHeader = shouldSuppressCookieCustomHeader,
+       _cookieSessionModeOverride = cookieSessionMode;
 
   void updateAuthToken(String? token) {
     if (token == _authToken) return;
@@ -141,6 +144,47 @@ class ApiAuthInterceptor extends Interceptor {
     } catch (_) {
       return true;
     }
+  }
+
+  /// Whether this client authenticates by Open WebUI's httpOnly `token`
+  /// cookie instead of a bearer token.
+  ///
+  /// Open WebUI 0.14.2 answers `/api/v1/auths/` with 401 whenever an
+  /// `Authorization` header is present, even alongside a valid session cookie
+  /// (confirmed with a real browser). An explicit `cookieSessionMode` wins;
+  /// otherwise the configured `Cookie` header is inspected for an Open WebUI
+  /// JWT `token` that is also the account's bearer value. Requiring both keeps
+  /// proxy sign-ins bearer-free-safe: a proxy capture can carry Open WebUI's
+  /// own cookies too, but its bearer comes from the proxy's trusted headers.
+  /// Detection keeps cookie sessions bearer-free across client rebuilds and
+  /// app restarts without adding a persisted field to the freezed server
+  /// config.
+  bool get cookieSessionMode {
+    final override = _cookieSessionModeOverride;
+    if (override != null) return override;
+    for (final entry in customHeaders.entries) {
+      if (entry.key.toLowerCase() != 'cookie') continue;
+      for (final segment in entry.value.split(';')) {
+        final trimmed = segment.trim();
+        if (trimmed.length <= 6 ||
+            trimmed.substring(0, 6).toLowerCase() != 'token=') {
+          continue;
+        }
+        final value = trimmed.substring(6).trim();
+        if (_looksLikeOpenWebUiJwt(value) && value == _authToken) return true;
+      }
+    }
+    return false;
+  }
+
+  /// Whether [value] is an Open WebUI session JWT rather than an unrelated
+  /// proxy cookie that happens to share the `token` name.
+  static bool _looksLikeOpenWebUiJwt(String value) {
+    if (value.length < 50) return false;
+    final segments = value.split('.');
+    return segments.length == 3 &&
+        segments.first.startsWith('eyJ') &&
+        segments.every((segment) => segment.isNotEmpty);
   }
 
   ApiAuthSnapshot captureSnapshot() =>
@@ -276,9 +320,13 @@ class ApiAuthInterceptor extends Interceptor {
       }
     }
 
+    // Cookie sessions authenticate solely by the Open WebUI `token` cookie.
+    // A Bearer header makes `/api/v1/auths/` answer 401, so it must be omitted
+    // in that mode. Proxy-auth and ordinary token sign-ins still get Bearer.
     if (authMode != _EndpointAuthMode.public &&
         token != null &&
-        token.isNotEmpty) {
+        token.isNotEmpty &&
+        !cookieSessionMode) {
       options.headers['Authorization'] = 'Bearer $token';
     }
 

@@ -35,13 +35,44 @@ void main() {
     });
   });
 
+  group('ServerVersionCompat.usesSessionAuth', () {
+    test('0.14.1 and newer use session-cookie auth', () {
+      check(ServerVersionCompat.usesSessionAuth('0.14.1')).isTrue();
+      check(ServerVersionCompat.usesSessionAuth('0.14.2')).isTrue();
+      check(ServerVersionCompat.usesSessionAuth('v0.14.2')).isTrue();
+      check(ServerVersionCompat.usesSessionAuth('1.0.0')).isTrue();
+    });
+
+    test('versions before 0.14.1 use plaintext token auth', () {
+      check(ServerVersionCompat.usesSessionAuth('0.14.0')).isFalse();
+      check(ServerVersionCompat.usesSessionAuth('0.13.6')).isFalse();
+      check(ServerVersionCompat.usesSessionAuth('0.14.0-rc1')).isFalse();
+    });
+
+    test('fails open on unknown versions', () {
+      for (final v in [null, '', 'main', 'nightly']) {
+        check(because: '$v', ServerVersionCompat.usesSessionAuth(v)).isTrue();
+      }
+    });
+
+    test('authSessionsVersion constant is the gate', () {
+      check(
+        ServerVersionCompat.usesSessionAuth(
+          ServerVersionCompat.authSessionsVersion,
+        ),
+      ).isTrue();
+    });
+  });
+
   group('ServerVersionCompat.isSupported', () {
     test('the max supported version itself is supported', () {
-      check(ServerVersionCompat.isSupported('0.14.0')).isTrue();
+      check(ServerVersionCompat.isSupported('0.14.2')).isTrue();
     });
 
     test('older versions are supported', () {
       for (final v in [
+        '0.14.2',
+        '0.14.1',
         '0.14.0',
         '0.13.6',
         '0.13.5',
@@ -71,22 +102,23 @@ void main() {
     });
 
     test('newer patch / minor / major versions are unsupported', () {
-      for (final v in ['0.14.1', '0.15.0', '0.20.0', '1.0.0', '2.5.3']) {
+      for (final v in ['0.14.3', '0.15.0', '0.20.0', '1.0.0', '2.5.3']) {
         check(because: v, ServerVersionCompat.isSupported(v)).isFalse();
       }
     });
 
     test('tolerates a leading v prefix', () {
       check(ServerVersionCompat.isSupported('v0.14.0')).isTrue();
-      check(ServerVersionCompat.isSupported('v0.14.1')).isFalse();
+      check(ServerVersionCompat.isSupported('v0.14.2')).isTrue();
+      check(ServerVersionCompat.isSupported('v0.14.3')).isFalse();
     });
 
     test('strips pre-release / build metadata before comparing', () {
       // A pre-release of the max version is treated as the max version.
-      check(ServerVersionCompat.isSupported('0.14.0-dev')).isTrue();
-      check(ServerVersionCompat.isSupported('0.14.0+build.7')).isTrue();
+      check(ServerVersionCompat.isSupported('0.14.2-dev')).isTrue();
+      check(ServerVersionCompat.isSupported('0.14.2+build.7')).isTrue();
       // Metadata on a newer core still gates.
-      check(ServerVersionCompat.isSupported('0.14.1-rc1')).isFalse();
+      check(ServerVersionCompat.isSupported('0.14.3-rc1')).isFalse();
     });
 
     test('partial versions are padded with zeros', () {
@@ -102,7 +134,8 @@ void main() {
     });
 
     test('isUnsupported is the inverse of isSupported', () {
-      check(ServerVersionCompat.isUnsupported('0.14.1')).isTrue();
+      check(ServerVersionCompat.isUnsupported('0.14.3')).isTrue();
+      check(ServerVersionCompat.isUnsupported('0.14.2')).isFalse();
       check(ServerVersionCompat.isUnsupported('0.14.0')).isFalse();
       check(ServerVersionCompat.isUnsupported(null)).isFalse();
     });

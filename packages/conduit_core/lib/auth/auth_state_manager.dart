@@ -21,6 +21,8 @@ import 'package:conduit_core/services/optimized_storage_service.dart';
 import 'package:conduit_core/services/worker_manager.dart';
 import 'package:conduit_core/auth/api_auth_interceptor.dart'
     show AuthFailureKind;
+import 'package:conduit_core/auth/proxy_session.dart'
+    show mergeCapturedProxyCookiesIntoHeaders;
 import 'package:conduit_core/auth/auth_types.dart';
 import 'package:conduit_core/auth/browser_sign_in/browser_sign_in_failure.dart';
 import 'package:conduit_core/auth/browser_sign_in/browser_sign_in_service.dart';
@@ -1463,6 +1465,78 @@ class AuthStateManager extends _$AuthStateManager {
       expectedServerConfig: expectedServerConfig,
       showLoading: showLoading,
       publishErrors: publishErrors,
+    );
+  }
+
+  /// Signs in through an Open WebUI httpOnly session cookie (0.14.2+).
+  ///
+  /// Open WebUI 0.14.2 (`features.auth_sessions=true`) authenticates SSO with
+  /// an httpOnly `token` cookie carrying a JWT and no longer writes a JWT the
+  /// WebView can read, so there is no plaintext token to capture. The cookie's
+  /// value is used as an opaque credential: [cookies] are merged into the
+  /// server's `Cookie` header so every subsequent API request carries the
+  /// session, and [sessionToken] (the `token` cookie value) is stored as the
+  /// non-null token the auth state requires. No JWT is fabricated.
+  ///
+  /// The user is validated with a cookie-scoped client against `/api/v1/auths/`
+  /// before anything is persisted. The already-validated session is then
+  /// committed through the same revision-owned path a proxy sign-in uses, so
+  /// the cookie-bearing config and the token are published atomically, the
+  /// logout fence is cleared, and dependent providers are invalidated.
+  Future<bool> loginWithSessionCookie({
+    required Map<String, String> cookies,
+    required String sessionToken,
+    ServerConfig? expectedServerConfig,
+  }) async {
+    final token = sessionToken.trim();
+    if (token.isEmpty) {
+      throw Exception('Session cookie value cannot be empty');
+    }
+    if (TokenValidator.isApiKey(token)) {
+      throw Exception('apiKeyNotSupported');
+    }
+    if (!_isValidTokenFormat(token)) {
+      throw Exception('Invalid session token format');
+    }
+
+    await _ensureApiServiceAvailable();
+    final api = ref.read(apiServiceProvider);
+    if (api == null) {
+      throw Exception('No server connection available');
+    }
+
+    final baseConfig = expectedServerConfig ?? api.serverConfig;
+    final configWithCookies = baseConfig.copyWith(
+      customHeaders: mergeCapturedProxyCookiesIntoHeaders(
+        headers: baseConfig.customHeaders,
+        capturedCookies: cookies,
+      ),
+    );
+
+    // Validate the cookie-scoped session before persisting anything. The
+    // bearer slot is filled with the cookie value so the interceptor's
+    // required-endpoint check passes, but cookieSessionMode keeps the header
+    // off the wire: Open WebUI 0.14.2 answers /api/v1/auths/ with 401 to any
+    // Authorization header, so validation must rely on the cookie alone.
+    final validationApi = ApiService(
+      serverConfig: configWithCookies,
+      workerManager: ref.read(workerManagerProvider),
+      authToken: token,
+      cookieSessionMode: true,
+    );
+    final User user;
+    try {
+      user = await validationApi.getCurrentUser(
+        suppressAuthFailureNotification: true,
+      );
+    } finally {
+      validationApi.dispose();
+    }
+
+    return commitPrevalidatedProxySession(
+      serverConfig: configWithCookies,
+      token: token,
+      user: user,
     );
   }
 

@@ -97,6 +97,25 @@ class AuthActions {
     );
   }
 
+  /// Signs in from an httpOnly `token` cookie (Open WebUI 0.14.2+).
+  ///
+  /// [cookies] are all cookies read from the native store for the server
+  /// origin; [sessionToken] is the `token` cookie value used as the opaque
+  /// credential. See [AuthStateManager.loginWithSessionCookie].
+  Future<bool> loginWithSessionCookie({
+    required Map<String, String> cookies,
+    required String sessionToken,
+    ServerConfig? expectedServerConfig,
+  }) {
+    return _completeOpenWebUiAuth(
+      () => _auth.loginWithSessionCookie(
+        cookies: cookies,
+        sessionToken: sessionToken,
+        expectedServerConfig: expectedServerConfig,
+      ),
+    );
+  }
+
   Future<bool> commitPrevalidatedProxySession({
     required ServerConfig serverConfig,
     required String token,

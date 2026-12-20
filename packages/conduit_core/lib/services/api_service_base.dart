@@ -160,6 +160,7 @@ abstract class _ApiServiceBase {
     String? authToken,
     bool suppressCookieCustomHeader = false,
     bool Function()? shouldSuppressCookieCustomHeader,
+    bool? cookieSessionMode,
     PublicHealthAddressResolver? publicHealthAddressResolver,
     PublicHealthSocketConnector? publicHealthSocketConnector,
     PublicHealthSocketUpgrader? publicHealthSocketUpgrader,
@@ -219,6 +220,7 @@ abstract class _ApiServiceBase {
       customHeaders: serverConfig.customHeaders,
       suppressCookieCustomHeader: suppressCookieCustomHeader,
       shouldSuppressCookieCustomHeader: shouldSuppressCookieCustomHeader,
+      cookieSessionMode: cookieSessionMode,
     );
 
     // Add interceptors in order of priority:

@@ -6,6 +6,12 @@ import 'package:flutter_test/flutter_test.dart';
 
 const _serverUrl = 'https://host.example/openwebui';
 
+/// A JWT shaped exactly like the httpOnly `token` cookie Open WebUI 0.14.2
+/// sets after a browser sign-in.
+const _sessionJwt =
+    'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEyMzQ1Njc4OTAifQ.'
+    'c2lnbmF0dXJlLXZhbHVlLWZvci10ZXN0cy1vbmx5LXN1ZmZpeA';
+
 void main() {
   group('ApiAuthInterceptor', () {
     test('signin request remains public without auth header', () async {
@@ -304,6 +310,106 @@ void main() {
         'Bearer candidate-b',
       );
       expect(interceptor.authToken, 'settled-session');
+    });
+
+    test('cookie session mode omits bearer and keeps the session cookie', () async {
+      final interceptor = ApiAuthInterceptor(
+        serverUrl: _serverUrl,
+        authToken: _sessionJwt,
+        customHeaders: {'Cookie': 'token=$_sessionJwt; ui=abc'},
+      );
+      final handler = _TestRequestInterceptorHandler();
+      interceptor.onRequest(
+        RequestOptions(path: '/api/v1/auths/'),
+        handler,
+      );
+      final forwarded = await handler.forwardedRequest;
+
+      expect(forwarded, isNotNull);
+      expect(interceptor.cookieSessionMode, isTrue);
+      expect(
+        forwarded!.headers.keys.map((key) => key.toLowerCase()),
+        isNot(contains('authorization')),
+      );
+      expect(forwarded.headers['Cookie'], 'token=$_sessionJwt; ui=abc');
+    });
+
+    test('explicit cookie session mode omits bearer without a token cookie', () async {
+      final interceptor = ApiAuthInterceptor(
+        serverUrl: _serverUrl,
+        authToken: 'opaque-session',
+        customHeaders: const {'Cookie': 'proxy_session=abc'},
+        cookieSessionMode: true,
+      );
+      final handler = _TestRequestInterceptorHandler();
+      interceptor.onRequest(
+        RequestOptions(path: '/api/v1/auths/'),
+        handler,
+      );
+      final forwarded = await handler.forwardedRequest;
+
+      expect(forwarded, isNotNull);
+      expect(interceptor.cookieSessionMode, isTrue);
+      expect(
+        forwarded!.headers.keys.map((key) => key.toLowerCase()),
+        isNot(contains('authorization')),
+      );
+      expect(forwarded.headers['Cookie'], 'proxy_session=abc');
+    });
+
+    test('cookie header name is matched case-insensitively', () async {
+      final interceptor = ApiAuthInterceptor(
+        serverUrl: _serverUrl,
+        authToken: _sessionJwt,
+        customHeaders: {'cOoKiE': 'token=$_sessionJwt'},
+      );
+      final handler = _TestRequestInterceptorHandler();
+      interceptor.onRequest(
+        RequestOptions(path: '/api/v1/auths/'),
+        handler,
+      );
+      final forwarded = await handler.forwardedRequest;
+
+      expect(forwarded, isNotNull);
+      expect(interceptor.cookieSessionMode, isTrue);
+      expect(
+        forwarded!.headers.keys.map((key) => key.toLowerCase()),
+        isNot(contains('authorization')),
+      );
+    });
+
+    test('proxy cookies and ordinary token login keep bearer injection', () async {
+      Future<void> expectBearer(
+        String authToken,
+        Map<String, String> headers,
+      ) async {
+        final interceptor = ApiAuthInterceptor(
+          serverUrl: _serverUrl,
+          authToken: authToken,
+          customHeaders: headers,
+        );
+        final handler = _TestRequestInterceptorHandler();
+        interceptor.onRequest(
+          RequestOptions(path: '/api/v1/auths/'),
+          handler,
+        );
+        final forwarded = await handler.forwardedRequest;
+
+        expect(forwarded, isNotNull);
+        expect(interceptor.cookieSessionMode, isFalse);
+        expect(forwarded!.headers['Authorization'], 'Bearer $authToken');
+      }
+
+      await expectBearer('jwt', const {'Cookie': 'proxy_session=abc'});
+      await expectBearer(
+        'jwt',
+        const {'Cookie': 'proxy_session=abc; token=short'},
+      );
+      await expectBearer('normal-jwt', const {'X-Tenant': 'one'});
+      // A proxy capture may also carry Open WebUI's own `token` cookie. Its
+      // bearer comes from the proxy's trusted headers, not that cookie, so it
+      // must keep the Authorization header.
+      await expectBearer('proxy-issued-jwt', {'Cookie': 'token=$_sessionJwt'});
     });
 
     test('stale auth snapshot rejects locally after token rotation', () async {

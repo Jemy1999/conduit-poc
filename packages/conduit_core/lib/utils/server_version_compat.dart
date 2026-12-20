@@ -17,10 +17,25 @@ class ServerVersionCompat {
   /// Servers reporting a `/api/config` `version` strictly greater than this are
   /// shown a compatibility warning. Bump this (and re-verify against
   /// `openwebui-src/`) whenever a newer server release is validated.
-  static const String maxSupportedVersion = '0.14.0';
+  static const String maxSupportedVersion = '0.14.2';
 
   /// Parsed [maxSupportedVersion] components: `[major, minor, patch]`.
-  static const List<int> _maxSupported = [0, 14, 0];
+  static const List<int> _maxSupported = [0, 14, 2];
+
+  /// The first Open WebUI release that authenticates SSO with an httpOnly
+  /// session cookie (`features.auth_sessions=true`) instead of a JWT written
+  /// to `document.cookie` / `localStorage`. From this version on, the app must
+  /// read the session cookie from the native store and sign in by cookie
+  /// rather than by capturing a plaintext token.
+  static const String authSessionsVersion = '0.14.1';
+
+  /// Whether [rawVersion] uses session-cookie authentication.
+  ///
+  /// Fails open like [isAtLeast]: a `null`, empty, or unparseable version is
+  /// treated as session-auth capable, so an SSO flow on a server whose version
+  /// we cannot read still tries the cookie path before giving up.
+  static bool usesSessionAuth(String? rawVersion) =>
+      isAtLeast(rawVersion, authSessionsVersion);
 
   /// Whether [rawVersion] is within the supported range (<= [maxSupportedVersion]).
   ///
