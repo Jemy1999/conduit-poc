@@ -62,6 +62,42 @@ void main() {
         ),
       ).isTrue();
     });
+
+    test('matches knownAtLeast for every readable version', () {
+      // The SSO plaintext gate is built on knownAtLeast with this same
+      // minimum; on readable versions the two must agree exactly.
+      for (final v in [
+        '0.13.6',
+        '0.14.0',
+        '0.14.0-rc1',
+        '0.14.1',
+        'v0.14.2',
+        '1.0.0',
+      ]) {
+        check(
+          because: v,
+          ServerVersionCompat.usesSessionAuth(v),
+        ).equals(
+          ServerVersionCompat.knownAtLeast(
+            v,
+            ServerVersionCompat.authSessionsVersion,
+          ),
+        );
+      }
+    });
+
+    test('knownAtLeast is null on unknown versions the gate fails closed on',
+        () {
+      for (final v in [null, '', 'main', 'nightly']) {
+        check(
+          because: '$v',
+          ServerVersionCompat.knownAtLeast(
+            v,
+            ServerVersionCompat.authSessionsVersion,
+          ),
+        ).isNull();
+      }
+    });
   });
 
   group('ServerVersionCompat.isSupported', () {

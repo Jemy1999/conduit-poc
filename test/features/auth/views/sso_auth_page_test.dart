@@ -259,6 +259,51 @@ void main() {
     });
   });
 
+  group('shouldCapturePlaintextSsoToken', () {
+    test('disabled on session-cookie servers where Bearer gets a 401', () {
+      // A stale 0.13-era JWT in document.cookie / localStorage must not race
+      // ahead of the httpOnly cookie path on these servers.
+      check(shouldCapturePlaintextSsoToken('0.14.1')).isFalse();
+      check(shouldCapturePlaintextSsoToken('0.14.2')).isFalse();
+      check(shouldCapturePlaintextSsoToken('v0.14.2')).isFalse();
+      check(shouldCapturePlaintextSsoToken('1.0.0')).isFalse();
+    });
+
+    test('kept on servers known to predate session auth', () {
+      check(shouldCapturePlaintextSsoToken('0.14.0')).isTrue();
+      check(shouldCapturePlaintextSsoToken('0.13.6')).isTrue();
+      check(shouldCapturePlaintextSsoToken('0.14.0-rc1')).isTrue();
+    });
+
+    test('fails closed on unknown versions so no Bearer is sent', () {
+      for (final version in [null, '', 'main', 'nightly']) {
+        check(
+          because: '$version',
+          shouldCapturePlaintextSsoToken(version),
+        ).isFalse();
+      }
+    });
+
+    test('is the exact complement of session-cookie capture', () {
+      for (final version in [
+        null,
+        '',
+        'main',
+        '0.13.6',
+        '0.14.0',
+        '0.14.1',
+        '0.14.2',
+        'v0.14.2',
+        '1.0.0',
+      ]) {
+        check(
+          because: '$version',
+          shouldCapturePlaintextSsoToken(version),
+        ).equals(!shouldCaptureSsoSessionCookie(version));
+      }
+    });
+  });
+
   group('ssoServerVersion', () {
     const config = ServerConfig(id: 'srv-1', name: 'n', url: 'https://x');
 

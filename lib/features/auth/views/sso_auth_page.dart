@@ -152,6 +152,27 @@ String? ssoSessionCookieValue(Map<String, String> cookies) {
 bool shouldCaptureSsoSessionCookie(String? serverVersion) =>
     ServerVersionCompat.usesSessionAuth(serverVersion);
 
+/// Whether the plaintext-JWT capture strategies may run for [serverVersion].
+///
+/// Those strategies feed `_handleToken` -> `loginWithApiKey`, which
+/// authenticates with an `Authorization: Bearer` header. Open WebUI 0.14.2
+/// answers `/api/v1/auths/` with 401 whenever a Bearer header is present, even
+/// alongside a valid session cookie. A stale 0.13-era JWT still sitting in
+/// `document.cookie` or `localStorage` must therefore never win the race on a
+/// session-auth server.
+///
+/// Uses [ServerVersionCompat.knownAtLeast] so only a server *known* to predate
+/// session auth keeps the plaintext path. Unknown versions fail closed here
+/// (the complement of [shouldCaptureSsoSessionCookie], which fails open):
+/// sending a Bearer to the current server is fatal, while a native cookie read
+/// is harmless.
+@visibleForTesting
+bool shouldCapturePlaintextSsoToken(String? serverVersion) =>
+    ServerVersionCompat.knownAtLeast(
+      serverVersion,
+      ServerVersionCompat.authSessionsVersion,
+    ) == false;
+
 /// Reads the cached backend version for [config] only when its server id
 /// matches, so a version from another server cannot misroute this SSO flow.
 @visibleForTesting
@@ -505,8 +526,36 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
       return false;
     }
 
+    // Open WebUI 0.14.2+ answers /api/v1/auths/ with 401 whenever a Bearer
+    // header is present, even alongside a valid session cookie. The plaintext
+    // strategies below sign in through loginWithApiKey (Bearer), so they may
+    // run only on a server *known* to predate session auth. Without this gate
+    // a stale document.cookie / localStorage JWT on a 0.14.2 server races
+    // ahead of the cookie path and produces the reported 401.
+    if (shouldCapturePlaintextSsoToken(_ssoServerVersionForCapture())) {
+      final captured = await _attemptPlaintextSsoTokenCapture(
+        controller,
+        attemptId: attemptId,
+      );
+      if (captured) return true;
+    }
+
+    // Strategy 3: Open WebUI 0.14.2+ keeps the SSO session in an httpOnly
+    // `token` cookie and no longer writes a JWT the WebView can read.
+    // Read it from the native cookie store and sign in by cookie instead.
+    return _attemptSessionCookieCapture(uri, attemptId: attemptId);
+  }
+
+  /// Captures a plaintext JWT from `document.cookie` or `localStorage` and
+  /// signs in through [loginWithApiKey], which sends a Bearer header. Called
+  /// only on servers known to predate session-cookie auth.
+  Future<bool> _attemptPlaintextSsoTokenCapture(
+    InAppWebViewController controller, {
+    required int attemptId,
+  }) async {
     // Strategy 1: Check token cookie via JavaScript
-    // Open-WebUI sets the token cookie with httponly=False, so it's accessible
+    // Pre-0.14.1 Open WebUI sets the token cookie with httponly=False, so the
+    // WebView can read it.
     try {
       final cookieResult = await controller.evaluateJavascript(
         source:
@@ -576,17 +625,27 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
       );
     }
 
-    // Strategy 3: Open WebUI 0.14.2+ keeps the SSO session in an httpOnly
-    // `token` cookie and no longer writes a JWT the WebView can read.
-    // Read it from the native cookie store and sign in by cookie instead.
-    return _attemptSessionCookieCapture(uri, attemptId: attemptId);
+    return false;
+  }
+
+  /// The cached backend version for this SSO flow, or null when it belongs to
+  /// another server or has not been read yet. Shared by the plaintext and the
+  /// session-cookie capture gates so both always judge the same server.
+  String? _ssoServerVersionForCapture() {
+    final backendConfig = ref.read(backendConfigProvider).value;
+    final config = _ssoServerConfig;
+    return config == null
+        ? backendConfig?.version
+        : ssoServerVersion(config, backendConfig);
   }
 
   /// Attempts to capture the Open WebUI httpOnly session cookie (0.14.2+).
   ///
-  /// Reached only when the plaintext-JWT strategies found nothing. The native
-  /// cookie store can read httpOnly cookies that WebView JavaScript cannot.
-  /// All origin/lifecycle fences are shared with the token path.
+  /// Reached directly on session-auth servers, where the plaintext strategies
+  /// are gated off, and as a fallback on legacy servers where they found
+  /// nothing. The native cookie store can read httpOnly cookies that WebView
+  /// JavaScript cannot. All origin/lifecycle fences are shared with the token
+  /// path.
   Future<bool> _attemptSessionCookieCapture(
     Uri uri, {
     required int attemptId,
@@ -602,14 +661,7 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
       return false;
     }
 
-    final config = _ssoServerConfig;
-    final version = config == null
-        ? ref.read(backendConfigProvider).value?.version
-        : ssoServerVersion(
-            config,
-            ref.read(backendConfigProvider).value,
-          );
-    if (!shouldCaptureSsoSessionCookie(version)) {
+    if (!shouldCaptureSsoSessionCookie(_ssoServerVersionForCapture())) {
       DebugLogger.auth(
         'Server version predates session-cookie SSO; skipping cookie capture',
         scope: 'auth/sso',

@@ -146,19 +146,27 @@ class ApiAuthInterceptor extends Interceptor {
     }
   }
 
-  /// Whether this client authenticates by Open WebUI's httpOnly `token`
+  /// Session cookie names Open WebUI uses with `features.auth_sessions=true`.
+  ///
+  /// 0.14.2 uses the httpOnly `token` cookie (a JWT); 0.14.1 used the opaque
+  /// `owui-session` cookie. Both are captured by the SSO flow, so both must be
+  /// recognized when the global client is rebuilt without an explicit mode.
+  static const Set<String> _sessionCookieNames = {'token', 'owui-session'};
+
+  /// Whether this client authenticates by an Open WebUI httpOnly session
   /// cookie instead of a bearer token.
   ///
-  /// Open WebUI 0.14.2 answers `/api/v1/auths/` with 401 whenever an
-  /// `Authorization` header is present, even alongside a valid session cookie
-  /// (confirmed with a real browser). An explicit `cookieSessionMode` wins;
-  /// otherwise the configured `Cookie` header is inspected for an Open WebUI
-  /// JWT `token` that is also the account's bearer value. Requiring both keeps
+  /// Open WebUI answers `/api/v1/auths/` with 401 whenever an `Authorization`
+  /// header is present, even alongside a valid session cookie (confirmed with
+  /// a real browser). An explicit `cookieSessionMode` wins; otherwise the
+  /// configured `Cookie` header is inspected for either session cookie whose
+  /// value is also the account's bearer value. Requiring that equality keeps
   /// proxy sign-ins bearer-free-safe: a proxy capture can carry Open WebUI's
   /// own cookies too, but its bearer comes from the proxy's trusted headers.
-  /// Detection keeps cookie sessions bearer-free across client rebuilds and
-  /// app restarts without adding a persisted field to the freezed server
-  /// config.
+  /// The `token` cookie must additionally look like a JWT; `owui-session` is
+  /// an opaque id and is trusted by value equality alone. Detection keeps
+  /// cookie sessions bearer-free across client rebuilds and app restarts
+  /// without adding a persisted field to the freezed server config.
   bool get cookieSessionMode {
     final override = _cookieSessionModeOverride;
     if (override != null) return override;
@@ -166,12 +174,15 @@ class ApiAuthInterceptor extends Interceptor {
       if (entry.key.toLowerCase() != 'cookie') continue;
       for (final segment in entry.value.split(';')) {
         final trimmed = segment.trim();
-        if (trimmed.length <= 6 ||
-            trimmed.substring(0, 6).toLowerCase() != 'token=') {
-          continue;
+        final separator = trimmed.indexOf('=');
+        if (separator <= 0) continue;
+        final name = trimmed.substring(0, separator).trim().toLowerCase();
+        if (!_sessionCookieNames.contains(name)) continue;
+        final value = trimmed.substring(separator + 1).trim();
+        if (value.isEmpty || value != _authToken) continue;
+        if (name == 'owui-session' || _looksLikeOpenWebUiJwt(value)) {
+          return true;
         }
-        final value = trimmed.substring(6).trim();
-        if (_looksLikeOpenWebUiJwt(value) && value == _authToken) return true;
       }
     }
     return false;

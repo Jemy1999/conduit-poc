@@ -378,6 +378,85 @@ void main() {
       );
     });
 
+    test('a committed session-cookie client stays bearer-free after rebuild',
+        () async {
+      // loginWithSessionCookie commits a cookie-bearing config and the cookie
+      // value as the token; the global ApiService is then rebuilt from them
+      // with no explicit cookieSessionMode. Detection must still find the
+      // session cookie wherever it sits in the header and keep Bearer off.
+      final interceptor = ApiAuthInterceptor(
+        serverUrl: _serverUrl,
+        authToken: _sessionJwt,
+        customHeaders: {'Cookie': 'ui=abc; token=$_sessionJwt; theme=dark'},
+      );
+      final handler = _TestRequestInterceptorHandler();
+      interceptor.onRequest(
+        RequestOptions(path: '/api/v1/auths/'),
+        handler,
+      );
+      final forwarded = await handler.forwardedRequest;
+
+      expect(forwarded, isNotNull);
+      expect(interceptor.cookieSessionMode, isTrue);
+      expect(
+        forwarded!.headers.keys.map((key) => key.toLowerCase()),
+        isNot(contains('authorization')),
+      );
+      expect(forwarded.headers['Cookie'], contains('token=$_sessionJwt'));
+    });
+
+    test('an owui-session cookie session stays bearer-free after rebuild',
+        () async {
+      // Open WebUI 0.14.1 (features.auth_sessions=true) stores an opaque
+      // `owui-session` cookie instead of a JWT `token`. The global ApiService
+      // is rebuilt without an explicit cookieSessionMode, so auto-detection
+      // must recognize this cookie and keep the Bearer header off.
+      const sessionId = 'opaque-owui-session-id-0.14.1';
+      final interceptor = ApiAuthInterceptor(
+        serverUrl: _serverUrl,
+        authToken: sessionId,
+        customHeaders: {'Cookie': 'ui=abc; owui-session=$sessionId'},
+      );
+      final handler = _TestRequestInterceptorHandler();
+      interceptor.onRequest(
+        RequestOptions(path: '/api/v1/auths/'),
+        handler,
+      );
+      final forwarded = await handler.forwardedRequest;
+
+      expect(forwarded, isNotNull);
+      expect(interceptor.cookieSessionMode, isTrue);
+      expect(
+        forwarded!.headers.keys.map((key) => key.toLowerCase()),
+        isNot(contains('authorization')),
+      );
+      expect(
+        forwarded.headers['Cookie'],
+        contains('owui-session=$sessionId'),
+      );
+    });
+
+    test('a stale plaintext JWT would send bearer on the session endpoint',
+        () async {
+      // Documents the failure behind the SSO 401: this is the request produced
+      // when a stale document.cookie / localStorage JWT is handed to
+      // loginWithApiKey. Open WebUI 0.14.2 refuses it, which is why the SSO
+      // capture layer gates those strategies off on session-auth servers.
+      final interceptor = ApiAuthInterceptor(
+        serverUrl: _serverUrl,
+        authToken: _sessionJwt,
+      );
+      final handler = _TestRequestInterceptorHandler();
+      interceptor.onRequest(
+        RequestOptions(path: '/api/v1/auths/'),
+        handler,
+      );
+      final forwarded = await handler.forwardedRequest;
+
+      expect(forwarded, isNotNull);
+      expect(forwarded!.headers['Authorization'], 'Bearer $_sessionJwt');
+    });
+
     test('proxy cookies and ordinary token login keep bearer injection', () async {
       Future<void> expectBearer(
         String authToken,
@@ -406,10 +485,15 @@ void main() {
         const {'Cookie': 'proxy_session=abc; token=short'},
       );
       await expectBearer('normal-jwt', const {'X-Tenant': 'one'});
-      // A proxy capture may also carry Open WebUI's own `token` cookie. Its
-      // bearer comes from the proxy's trusted headers, not that cookie, so it
-      // must keep the Authorization header.
+      // A proxy capture may also carry Open WebUI's own session cookies. Its
+      // bearer comes from the proxy's trusted headers, not those cookies, so
+      // it must keep the Authorization header even when a session cookie is
+      // present but is not the account's bearer value.
       await expectBearer('proxy-issued-jwt', {'Cookie': 'token=$_sessionJwt'});
+      await expectBearer(
+        'proxy-issued-jwt',
+        const {'Cookie': 'owui-session=opaque-proxy-cookie'},
+      );
     });
 
     test('stale auth snapshot rejects locally after token rotation', () async {
