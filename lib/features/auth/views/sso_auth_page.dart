@@ -143,6 +143,111 @@ String? ssoSessionCookieValue(Map<String, String> cookies) {
   return null;
 }
 
+/// Non-secret diagnostics for a captured SSO cookie set.
+///
+/// Only names, presence, count and a short non-identifying prefix of the
+/// session value are reported; the token itself is a credential and must
+/// never reach the logs. Kept pure so real-device captures can be reasoned
+/// about in unit tests without a WebView or native channel.
+@visibleForTesting
+Map<String, Object?> ssoCookieDiagnostics(Map<String, String> cookies) {
+  final token = ssoSessionCookieValue(cookies);
+  final names = cookies.keys.toList()..sort();
+  return <String, Object?>{
+    'cookieCount': cookies.length,
+    'cookieNames': names,
+    'hasSessionCookie': token != null,
+    'sessionValueLength': token?.length ?? 0,
+    // A JWT header starts with "eyJ"; three chars identify the shape without
+    // exposing enough of the credential to be useful to a log reader.
+    'sessionValuePrefix':
+        token == null || token.length < 3 ? '' : token.substring(0, 3),
+  };
+}
+
+/// Bounded poll budget for the httpOnly session cookie read.
+///
+/// `WKHTTPCookieStore.getAllCookies` can race the Set-Cookie committed by the
+/// OIDC redirect: an `onLoadStop` / trusted-origin navigation may be observed
+/// before the cookie store has the new token. A single read can therefore
+/// come back empty or stale. Keep re-reading within this budget while the
+/// capture still owns the trusted origin.
+@visibleForTesting
+const Duration ssoSessionCookiePollTimeout = Duration(seconds: 4);
+@visibleForTesting
+const Duration ssoSessionCookiePollInterval = Duration(milliseconds: 250);
+
+/// Number of poll attempts a [timeout] budget allows at [interval].
+///
+/// At least one read is always attempted. Kept pure so the retry budget is
+/// unit-testable without a WebView or real delays.
+@visibleForTesting
+int ssoSessionCookiePollAttempts({
+  Duration timeout = ssoSessionCookiePollTimeout,
+  Duration interval = ssoSessionCookiePollInterval,
+}) {
+  if (interval <= Duration.zero) return 1;
+  final attempts = timeout.inMilliseconds ~/ interval.inMilliseconds;
+  return attempts < 1 ? 1 : attempts;
+}
+
+/// Outcome of [pollSsoSessionCookie].
+///
+/// [cookies] is the last cookie map read (empty when the fence failed before
+/// any read), kept even on failure so diagnostics can report what the native
+/// store actually returned. [found] is true only when a session cookie was
+/// present; [superseded] is true when a new page load or reset aborted the
+/// poll, distinguishing that from a genuine empty store.
+@visibleForTesting
+typedef SsoCookiePollResult = ({
+  Map<String, String> cookies,
+  bool found,
+  bool superseded,
+});
+
+/// Polls [readCookies] until a session cookie appears or the budget is spent.
+///
+/// [ownsCapture] is re-checked before every read and after every delay, so a
+/// new page load (`_captureAttemptId`) or a session reset aborts the poll at
+/// the next boundary instead of capturing into a stale flow. [delay] and
+/// [now] are injected so the timing policy is unit-testable without waiting.
+@visibleForTesting
+Future<SsoCookiePollResult> pollSsoSessionCookie({
+  required Future<Map<String, String>> Function() readCookies,
+  required Future<bool> Function() ownsCapture,
+  required Future<void> Function(Duration) delay,
+  required DateTime Function() now,
+  required int maxAttempts,
+  Duration interval = ssoSessionCookiePollInterval,
+  Duration timeout = ssoSessionCookiePollTimeout,
+}) async {
+  final started = now();
+  Map<String, String> lastSeen = const {};
+  for (var attempt = 0; attempt < maxAttempts; attempt++) {
+    if (now().difference(started) >= timeout) {
+      return (cookies: lastSeen, found: false, superseded: false);
+    }
+    if (!await ownsCapture()) {
+      return (cookies: lastSeen, found: false, superseded: true);
+    }
+
+    lastSeen = await readCookies();
+    if (!await ownsCapture()) {
+      return (cookies: lastSeen, found: false, superseded: true);
+    }
+    if (ssoSessionCookieValue(lastSeen) != null) {
+      return (cookies: lastSeen, found: true, superseded: false);
+    }
+
+    if (attempt == maxAttempts - 1) break;
+    final remaining = timeout - now().difference(started);
+    if (remaining <= Duration.zero) break;
+    final wait = interval < remaining ? interval : remaining;
+    await delay(wait);
+  }
+  return (cookies: lastSeen, found: false, superseded: false);
+}
+
 /// Whether the server version calls for session-cookie SSO capture.
 ///
 /// Servers at or above [ServerVersionCompat.authSessionsVersion] use the
@@ -155,17 +260,19 @@ bool shouldCaptureSsoSessionCookie(String? serverVersion) =>
 /// Whether the plaintext-JWT capture strategies may run for [serverVersion].
 ///
 /// Those strategies feed `_handleToken` -> `loginWithApiKey`, which
-/// authenticates with an `Authorization: Bearer` header. Open WebUI 0.14.2
-/// answers `/api/v1/auths/` with 401 whenever a Bearer header is present, even
-/// alongside a valid session cookie. A stale 0.13-era JWT still sitting in
-/// `document.cookie` or `localStorage` must therefore never win the race on a
-/// session-auth server.
+/// authenticates with an `Authorization: Bearer` header and no session cookie.
+/// Browser probing on 0.14.2 showed `/api/v1/auths/` answers 401 only when no
+/// valid cookie is present; a Bearer header alongside a valid cookie is still
+/// 200. On a session-auth server the WebView cannot read the httpOnly `token`
+/// cookie, so the plaintext JWT found in `document.cookie`/`localStorage` can
+/// only be a stale 0.13-era value that would be sent without any cookie and
+/// get a 401. Gating it off keeps such a value from winning the race.
 ///
 /// Uses [ServerVersionCompat.knownAtLeast] so only a server *known* to predate
 /// session auth keeps the plaintext path. Unknown versions fail closed here
 /// (the complement of [shouldCaptureSsoSessionCookie], which fails open):
-/// sending a Bearer to the current server is fatal, while a native cookie read
-/// is harmless.
+/// a plaintext JWT captured on a session-auth server yields no usable cookie,
+/// while a native cookie read is harmless.
 @visibleForTesting
 bool shouldCapturePlaintextSsoToken(String? serverVersion) =>
     ServerVersionCompat.knownAtLeast(
@@ -526,12 +633,13 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
       return false;
     }
 
-    // Open WebUI 0.14.2+ answers /api/v1/auths/ with 401 whenever a Bearer
-    // header is present, even alongside a valid session cookie. The plaintext
-    // strategies below sign in through loginWithApiKey (Bearer), so they may
-    // run only on a server *known* to predate session auth. Without this gate
-    // a stale document.cookie / localStorage JWT on a 0.14.2 server races
-    // ahead of the cookie path and produces the reported 401.
+    // Browser probing on 0.14.2 showed /api/v1/auths/ answers 401 only when
+    // no valid cookie is present; a Bearer header alongside a valid cookie is
+    // still 200. The plaintext strategies below sign in through loginWithApiKey
+    // (Bearer, no cookie), so they may run only on a server *known* to predate
+    // session auth. Without this gate a stale document.cookie / localStorage
+    // JWT on a 0.14.2 server races ahead of the cookie path, is sent without
+    // any cookie, and produces the reported 401.
     if (shouldCapturePlaintextSsoToken(_ssoServerVersionForCapture())) {
       final captured = await _attemptPlaintextSsoTokenCapture(
         controller,
@@ -670,23 +778,35 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
     }
 
     try {
-      final cookies = await NativeCookieManager.getCookiesForUrl(
-        '$serverUrl/',
+      // The Set-Cookie from the OIDC redirect may not be committed to the
+      // WKHTTPCookieStore yet when the trusted-origin navigation is observed.
+      // Re-read within a bounded budget, re-checking the attempt/origin fence
+      // every round so a new page load or a reset aborts a stale poll.
+      final result = await pollSsoSessionCookie(
+        readCookies: () => NativeCookieManager.getCookiesForUrl('$serverUrl/'),
+        ownsCapture: () => _captureAttemptOwnsTrustedOrigin(attemptId),
+        delay: Future<void>.delayed,
+        now: DateTime.now,
+        maxAttempts: ssoSessionCookiePollAttempts(),
       );
-      if (!await _captureAttemptOwnsTrustedOrigin(attemptId)) return false;
-
-      final sessionValue = ssoSessionCookieValue(cookies);
-      if (sessionValue == null) {
-        DebugLogger.auth(
-          'No Open WebUI session cookie found yet',
+      if (!result.found) {
+        // A superseded poll is not an auth failure: a new page load or reset
+        // owns the flow now, so stay silent and let that flow handle capture.
+        if (result.superseded) return false;
+        DebugLogger.warning(
+          'sso-session-cookie-missing',
           scope: 'auth/sso',
+          data: ssoCookieDiagnostics(result.cookies),
         );
         return false;
       }
 
+      final cookies = result.cookies;
+      final sessionValue = ssoSessionCookieValue(cookies)!;
       DebugLogger.auth(
         'Found Open WebUI httpOnly session cookie',
         scope: 'auth/sso',
+        data: ssoCookieDiagnostics(cookies),
       );
       await _handleSessionCookie(sessionValue, cookies);
       return true;

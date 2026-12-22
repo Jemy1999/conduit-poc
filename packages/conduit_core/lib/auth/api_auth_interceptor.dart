@@ -156,9 +156,10 @@ class ApiAuthInterceptor extends Interceptor {
   /// Whether this client authenticates by an Open WebUI httpOnly session
   /// cookie instead of a bearer token.
   ///
-  /// Open WebUI answers `/api/v1/auths/` with 401 whenever an `Authorization`
-  /// header is present, even alongside a valid session cookie (confirmed with
-  /// a real browser). An explicit `cookieSessionMode` wins; otherwise the
+  /// Browser probing showed `/api/v1/auths/` answers 401 only when no valid
+  /// cookie is present; a Bearer header alongside a valid cookie is still 200.
+  /// The cookie is therefore what authenticates, and this mode omits the
+  /// redundant Bearer. An explicit `cookieSessionMode` wins; otherwise the
   /// configured `Cookie` header is inspected for either session cookie whose
   /// value is also the account's bearer value. Requiring that equality keeps
   /// proxy sign-ins bearer-free-safe: a proxy capture can carry Open WebUI's
@@ -331,9 +332,10 @@ class ApiAuthInterceptor extends Interceptor {
       }
     }
 
-    // Cookie sessions authenticate solely by the Open WebUI `token` cookie.
-    // A Bearer header makes `/api/v1/auths/` answer 401, so it must be omitted
-    // in that mode. Proxy-auth and ordinary token sign-ins still get Bearer.
+    // Cookie sessions authenticate by the httpOnly `token` cookie; the Bearer
+    // header is redundant there and is omitted. (Probing showed it is not the
+    // cause of 401: a Bearer alongside a valid cookie is still 200.) Proxy-auth
+    // and ordinary token sign-ins still rely on Bearer.
     if (authMode != _EndpointAuthMode.public &&
         token != null &&
         token.isNotEmpty &&

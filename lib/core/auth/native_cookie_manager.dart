@@ -33,7 +33,14 @@ class NativeCookieManager {
         cookies[entry.key.toString()] = entry.value.toString();
       }
 
-      DebugLogger.auth('Retrieved ${cookies.length} cookies from native store');
+      DebugLogger.auth(
+        'Retrieved ${cookies.length} cookies from native store',
+        scope: 'auth/cookies',
+        data: {
+          'cookieNames': cookies.keys.toList()..sort(),
+          'requestOrigin': _originForLog(url),
+        },
+      );
       return cookies;
     } on MissingPluginException {
       // Platform channels not implemented - fall back gracefully
@@ -56,5 +63,13 @@ class NativeCookieManager {
   static String formatCookieHeader(Map<String, String> cookies) {
     if (cookies.isEmpty) return '';
     return cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
+  }
+
+  /// Origin-only label for diagnostics. Query strings and fragments on a
+  /// callback URL can carry OAuth codes; only scheme://host:port is logged.
+  static String _originForLog(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.host.isEmpty) return '<invalid-origin>';
+    return '${uri.scheme}://${uri.host}${uri.hasPort ? ':${uri.port}' : ''}';
   }
 }

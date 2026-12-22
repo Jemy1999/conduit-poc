@@ -304,6 +304,178 @@ void main() {
     });
   });
 
+  group('ssoCookieDiagnostics', () {
+    test('lists cookie names sorted and reports the session shape only', () {
+      const jwt =
+          'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEyMzQ1Njc4OTAifQ.signature';
+      final diagnostics = ssoCookieDiagnostics({
+        'token': jwt,
+        'oauth_session_id': 'abc',
+        'oauth_id_token': 'def',
+      });
+
+      check(diagnostics['cookieCount']).equals(3);
+      check(diagnostics['cookieNames'] as List<String>).deepEquals([
+        'oauth_id_token',
+        'oauth_session_id',
+        'token',
+      ]);
+      check(diagnostics['hasSessionCookie']).isTrue();
+      check(diagnostics['sessionValueLength']).equals(jwt.length);
+      check(diagnostics['sessionValuePrefix']).equals('eyJ');
+    });
+
+    test('never puts the token value itself into the diagnostics', () {
+      const secret = 'eyJhbGciOiJIUzI1NiJ9.PAYLOAD.SIGNATURE_VALUE';
+      final diagnostics = ssoCookieDiagnostics({'token': secret});
+      final serialized = diagnostics.toString();
+
+      check(serialized.contains(secret)).isFalse();
+      check(serialized.contains('PAYLOAD')).isFalse();
+      check(serialized.contains('SIGNATURE_VALUE')).isFalse();
+    });
+
+    test('reports no session when only unrelated cookies were captured', () {
+      final diagnostics = ssoCookieDiagnostics({
+        'oauth_session_id': 'abc',
+        'NIRVANA': 'xyz',
+      });
+
+      check(diagnostics['hasSessionCookie']).isFalse();
+      check(diagnostics['sessionValueLength']).equals(0);
+      check(diagnostics['sessionValuePrefix']).equals('');
+    });
+
+    test('empty capture reports zero cookies', () {
+      final diagnostics = ssoCookieDiagnostics(const {});
+
+      check(diagnostics['cookieCount']).equals(0);
+      check(diagnostics['hasSessionCookie']).isFalse();
+    });
+  });
+
+  group('ssoSessionCookiePollAttempts', () {
+    test('allows at least one read and scales with the budget', () {
+      check(
+        ssoSessionCookiePollAttempts(
+          timeout: const Duration(milliseconds: 1000),
+          interval: const Duration(milliseconds: 250),
+        ),
+      ).equals(4);
+      check(
+        ssoSessionCookiePollAttempts(
+          timeout: const Duration(milliseconds: 100),
+          interval: const Duration(milliseconds: 250),
+        ),
+      ).equals(1);
+    });
+  });
+
+  group('pollSsoSessionCookie', () {
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.payload.signature';
+
+    Future<void> noDelay(Duration _) async {}
+
+    test('returns as soon as the session cookie appears', () async {
+      var reads = 0;
+      final result = await pollSsoSessionCookie(
+        readCookies: () async {
+          reads++;
+          // The cookie store has no token on the first read (the OIDC
+          // Set-Cookie has not committed yet) and has it on the second.
+          return reads < 2
+              ? const {'oauth_session_id': 'abc'}
+              : {'token': jwt, 'oauth_session_id': 'abc'};
+        },
+        ownsCapture: () async => true,
+        delay: noDelay,
+        now: DateTime.now,
+        maxAttempts: 4,
+      );
+
+      check(result.found).isTrue();
+      check(result.superseded).isFalse();
+      check(result.cookies['token']).equals(jwt);
+      check(reads).equals(2);
+    });
+
+    test('stops at the attempt budget when the cookie never appears', () async {
+      var reads = 0;
+      final delays = <Duration>[];
+      final result = await pollSsoSessionCookie(
+        readCookies: () async {
+          reads++;
+          return const {'oauth_session_id': 'abc'};
+        },
+        ownsCapture: () async => true,
+        delay: (duration) async => delays.add(duration),
+        now: DateTime.now,
+        maxAttempts: 3,
+        interval: const Duration(milliseconds: 250),
+      );
+
+      check(result.found).isFalse();
+      check(result.superseded).isFalse();
+      check(result.cookies['oauth_session_id']).equals('abc');
+      check(reads).equals(3);
+      // No delay after the final read.
+      check(delays.length).equals(2);
+      check(delays.every((d) => d == const Duration(milliseconds: 250)))
+          .isTrue();
+    });
+
+    test('aborts when the capture is superseded mid-poll', () async {
+      var owns = true;
+      var reads = 0;
+      final result = await pollSsoSessionCookie(
+        readCookies: () async {
+          reads++;
+          // A new page load invalidates the capture after the first read.
+          owns = false;
+          return const {'oauth_session_id': 'abc'};
+        },
+        ownsCapture: () async => owns,
+        delay: noDelay,
+        now: DateTime.now,
+        maxAttempts: 4,
+      );
+
+      check(result.found).isFalse();
+      check(result.superseded).isTrue();
+      check(reads).equals(1);
+      check(result.cookies['oauth_session_id']).equals('abc');
+    });
+
+    test('honours the timeout even with a generous attempt budget', () async {
+      // A clock that jumps past the timeout mid-iteration makes the loop stop
+      // before burning all attempts, even though the budget allows 20 reads.
+      var ticks = 0;
+      final now = () {
+        ticks++;
+        return DateTime(2026, 1, 1).add(
+          Duration(milliseconds: ticks > 2 ? 5000 : 0),
+        );
+      };
+      var reads = 0;
+      final result = await pollSsoSessionCookie(
+        readCookies: () async {
+          reads++;
+          return const {'oauth_session_id': 'abc'};
+        },
+        ownsCapture: () async => true,
+        delay: noDelay,
+        now: now,
+        maxAttempts: 20,
+        timeout: const Duration(milliseconds: 4000),
+      );
+
+      check(result.found).isFalse();
+      check(result.superseded).isFalse();
+      // Far fewer than 20 reads: the timeout cut the poll short.
+      check(reads < 20).isTrue();
+    });
+  });
+
   group('ssoServerVersion', () {
     const config = ServerConfig(id: 'srv-1', name: 'n', url: 'https://x');
 

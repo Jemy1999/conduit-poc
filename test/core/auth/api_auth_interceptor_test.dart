@@ -436,6 +436,55 @@ void main() {
       );
     });
 
+    test('root-path session cookies reach the validation request intact',
+        () async {
+      // Mirrors the real 0.14.2 capture: the native store read for `$serverUrl/`
+      // yields the root-path cookies (token, oauth_session_id, oauth_id_token)
+      // but not the path-scoped refresh_token. The merged Cookie header must
+      // carry every captured name/value once, semicolon-separated, with the
+      // full JWT value intact.
+      const cookieNames = ['token', 'oauth_session_id', 'oauth_id_token'];
+      final cookieHeader = cookieNames
+          .map((name) => name == 'token' ? '$name=$_sessionJwt' : '$name=$name-value')
+          .join('; ');
+      final interceptor = ApiAuthInterceptor(
+        serverUrl: _serverUrl,
+        authToken: _sessionJwt,
+        customHeaders: {'Cookie': cookieHeader},
+        cookieSessionMode: true,
+      );
+      final handler = _TestRequestInterceptorHandler();
+      interceptor.onRequest(
+        RequestOptions(path: '/api/v1/auths/'),
+        handler,
+      );
+      final forwarded = await handler.forwardedRequest;
+
+      expect(forwarded, isNotNull);
+      final sentCookie = forwarded!.headers.entries
+          .where((entry) => entry.key.toLowerCase() == 'cookie')
+          .map((entry) => entry.value.toString())
+          .join();
+      expect(sentCookie, contains('token=$_sessionJwt'));
+      expect(sentCookie, contains('oauth_session_id=oauth_session_id-value'));
+      expect(sentCookie, contains('oauth_id_token=oauth_id_token-value'));
+      // Exactly one Cookie header, and each captured name appears once.
+      expect(
+        forwarded.headers.keys.where((key) => key.toLowerCase() == 'cookie'),
+        hasLength(1),
+      );
+      final sentNames = sentCookie
+          .split(';')
+          .map((part) => part.trim().split('=').first)
+          .toList();
+      expect(sentNames, hasLength(cookieNames.length));
+      expect(sentNames.toSet(), equals(cookieNames.toSet()));
+      expect(
+        forwarded.headers.keys.map((key) => key.toLowerCase()),
+        isNot(contains('authorization')),
+      );
+    });
+
     test('a stale plaintext JWT would send bearer on the session endpoint',
         () async {
       // Documents the failure behind the SSO 401: this is the request produced

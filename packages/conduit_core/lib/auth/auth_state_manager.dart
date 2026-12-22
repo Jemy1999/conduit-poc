@@ -1516,19 +1516,52 @@ class AuthStateManager extends _$AuthStateManager {
     // Validate the cookie-scoped session before persisting anything. The
     // bearer slot is filled with the cookie value so the interceptor's
     // required-endpoint check passes, but cookieSessionMode keeps the header
-    // off the wire: Open WebUI 0.14.2 answers /api/v1/auths/ with 401 to any
-    // Authorization header, so validation must rely on the cookie alone.
+    // off the wire: browser probing on 0.14.2 showed /api/v1/auths/ returns
+    // 401 only when no valid cookie is present (a Bearer alongside a valid
+    // cookie is still 200), so validation relies on the cookie alone.
     final validationApi = ApiService(
       serverConfig: configWithCookies,
       workerManager: ref.read(workerManagerProvider),
       authToken: token,
       cookieSessionMode: true,
     );
+    // Non-secret diagnostics for the cookie-validation hop. The Cookie header
+    // is only reported as present/absent and by cookie name, never by value,
+    // so a real-device capture can tell "cookie lost in transit" from
+    // "server refused a valid cookie" without leaking the credential.
+    final cookieHeaderName = configWithCookies.customHeaders.keys
+        .where((name) => name.toLowerCase() == 'cookie');
+    final cookieHeaderValue = cookieHeaderName.isEmpty
+        ? null
+        : configWithCookies.customHeaders[cookieHeaderName.first];
+    DebugLogger.auth(
+      'sso-session-validation-start',
+      scope: 'auth/sso',
+      data: {
+        'cookieHeaderPresent':
+            cookieHeaderValue != null && cookieHeaderValue.isNotEmpty,
+        'cookieNames': cookies.keys.toList()..sort(),
+        'sessionTokenLength': token.length,
+      },
+    );
     final User user;
     try {
       user = await validationApi.getCurrentUser(
         suppressAuthFailureNotification: true,
       );
+      DebugLogger.auth('sso-session-validation-ok', scope: 'auth/sso');
+    } catch (error) {
+      DebugLogger.error(
+        'sso-session-validation-failed',
+        scope: 'auth/sso',
+        data: {
+          'errorType': error.runtimeType.toString(),
+          'statusCode': error is DioException
+              ? error.response?.statusCode
+              : null,
+        },
+      );
+      rethrow;
     } finally {
       validationApi.dispose();
     }

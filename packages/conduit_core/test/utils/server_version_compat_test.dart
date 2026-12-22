@@ -43,6 +43,23 @@ void main() {
       check(ServerVersionCompat.usesSessionAuth('1.0.0')).isTrue();
     });
 
+    test('the live 0.14.2 server routes SSO through the session-cookie path',
+        () {
+      // The real server in the 401 probe is 0.14.2 with auth_sessions enabled;
+      // it must take the native-cookie capture path, never the plaintext JWT
+      // path that the SSO page gates with this same version check.
+      const liveVersion = '0.14.2';
+      check(ServerVersionCompat.usesSessionAuth(liveVersion)).isTrue();
+      check(
+        ServerVersionCompat.knownAtLeast(
+          liveVersion,
+          ServerVersionCompat.authSessionsVersion,
+        ),
+      ).isTrue();
+      // maxSupported still covers it, so no compatibility warning is raised.
+      check(ServerVersionCompat.isSupported(liveVersion)).isTrue();
+    });
+
     test('versions before 0.14.1 use plaintext token auth', () {
       check(ServerVersionCompat.usesSessionAuth('0.14.0')).isFalse();
       check(ServerVersionCompat.usesSessionAuth('0.13.6')).isFalse();
