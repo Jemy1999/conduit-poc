@@ -442,6 +442,9 @@ void main() {
         authToken: _sessionJwt,
         customHeaders: {'Cookie': cookieHeader},
       );
+      // The validation client passes no suppress flag or resolver, so the
+      // Cookie header must be re-added by onRequest after credential stripping.
+      expect(interceptor.cookieCustomHeaderSuppressed, isFalse);
       final handler = _TestRequestInterceptorHandler();
       interceptor.onRequest(
         RequestOptions(path: '/api/v1/auths/'),

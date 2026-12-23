@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:checks/checks.dart';
 import 'package:conduit/features/auth/views/sso_auth_page.dart';
+import 'package:dio/dio.dart';
 import 'package:conduit_core/models/backend_config.dart';
 import 'package:conduit_core/models/server_config.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -200,44 +201,70 @@ void main() {
   });
 
   group('ssoSessionCookieValue', () {
-    test('prefers the primary token cookie over the legacy fallback', () {
+    test('accepts only the token cookie even when owui-session is present', () {
       check(
         ssoSessionCookieValue({
           'token': 'jwt-abc-123',
           'owui-session': 'legacy-session',
         }),
       ).equals('jwt-abc-123');
+      check(
+        ssoAcceptedCookieName({
+          'token': 'jwt-abc-123',
+          'owui-session': 'legacy-session',
+        }),
+      ).equals('token');
     });
 
-    test('falls back to the legacy owui-session cookie', () {
+    test('rejects a leftover owui-session cookie (real-device 401 root cause)',
+        () {
+      // 0.14.2/0.14.3 replaced owui-session with token and reject the legacy
+      // cookie as both Cookie and Bearer. Treating it as a fallback stopped
+      // the bounded poll on round one before token appeared ~200ms later.
       check(
         ssoSessionCookieValue({
           'owui-session': 'session-abc-123',
           'other': 'value',
         }),
-      ).equals('session-abc-123');
+      ).isNull();
+      check(ssoAcceptedCookieName({'owui-session': 'session-abc-123'}))
+          .isNull();
     });
 
-    test('falls back when the primary token cookie is empty', () {
+    test('does not fall back to owui-session when token is empty', () {
       check(
         ssoSessionCookieValue({
           'token': '   ',
           'owui-session': 'legacy-session',
         }),
-      ).equals('legacy-session');
+      ).isNull();
     });
 
-    test('matches cookie names case-insensitively and trims values', () {
+    test('matches token case-insensitively and trims values', () {
       check(ssoSessionCookieValue({'TOKEN': '  jwt-x  '})).equals('jwt-x');
+      check(ssoAcceptedCookieName({'TOKEN': '  jwt-x  '})).equals('TOKEN');
       check(
         ssoSessionCookieValue({'OWUI-SESSION': '  session-x  '}),
-      ).equals('session-x');
+      ).isNull();
     });
 
     test('returns null when the cookies are absent or empty', () {
       check(ssoSessionCookieValue({'token': '   '})).isNull();
       check(ssoSessionCookieValue({'owui-session': '   '})).isNull();
       check(ssoSessionCookieValue(const {})).isNull();
+    });
+
+    test('filters legacy owui-session out of captured cookies', () {
+      final filtered = ssoSessionCookiesWithoutLegacy({
+        'token': 'jwt-abc-123',
+        'owui-session': 'legacy-session',
+        'oauth_session_id': 'oauth-1',
+      });
+      check(filtered.keys.toList()..sort()).deepEquals([
+        'oauth_session_id',
+        'token',
+      ]);
+      check(filtered['token']).equals('jwt-abc-123');
     });
   });
 
@@ -320,6 +347,7 @@ void main() {
         'oauth_session_id',
         'token',
       ]);
+      check(diagnostics['acceptedCookieName']).equals('token');
       check(diagnostics['hasSessionCookie']).isTrue();
       check(diagnostics['sessionValueLength']).equals(jwt.length);
       check(diagnostics['sessionValuePrefix']).equals('eyJ');
@@ -342,14 +370,30 @@ void main() {
       });
 
       check(diagnostics['hasSessionCookie']).isFalse();
+      check(diagnostics['acceptedCookieName']).isNull();
       check(diagnostics['sessionValueLength']).equals(0);
       check(diagnostics['sessionValuePrefix']).equals('');
+    });
+
+    test('reports no accepted cookie for a leftover owui-session', () {
+      final diagnostics = ssoCookieDiagnostics({
+        'owui-session': 'eyJhbGciOiJIUzI1NiJ9.legacy.SIGNATURE',
+      });
+
+      check(diagnostics['cookieNames'] as List<String>).deepEquals([
+        'owui-session',
+      ]);
+      check(diagnostics['acceptedCookieName']).isNull();
+      check(diagnostics['hasSessionCookie']).isFalse();
+      check(diagnostics['sessionValueLength']).equals(0);
+      check(diagnostics.toString().contains('SIGNATURE')).isFalse();
     });
 
     test('empty capture reports zero cookies', () {
       final diagnostics = ssoCookieDiagnostics(const {});
 
       check(diagnostics['cookieCount']).equals(0);
+      check(diagnostics['acceptedCookieName']).isNull();
       check(diagnostics['hasSessionCookie']).isFalse();
     });
   });
@@ -378,6 +422,7 @@ void main() {
         'oauth_session_id',
         'token',
       ]);
+      check(diagnostics['acceptedCookieName']).equals('token');
       check(diagnostics['hasSessionCookie']).isTrue();
       check(diagnostics['sessionValueLength']).equals(secret.length);
       check(diagnostics['sessionValuePrefix']).equals('eyJ');
@@ -404,6 +449,7 @@ void main() {
       check(text).contains('captureStage: cookie-missing');
       check(text).contains('cookieHeaderPresent: false');
       check(text).contains('cookieNames: oauth_session_id, token');
+      check(text).contains('acceptedCookieName: token');
       check(text).contains('statusCode: null');
       check(text.contains(secret)).isFalse();
       check(text.contains('SECRET_PAYLOAD')).isFalse();
@@ -454,6 +500,51 @@ void main() {
       check(result.superseded).isFalse();
       check(result.cookies['token']).equals(jwt);
       check(reads).equals(2);
+    });
+
+    test('keeps polling past a leftover owui-session until token appears',
+        () async {
+      var reads = 0;
+      final result = await pollSsoSessionCookie(
+        readCookies: () async {
+          reads++;
+          // A stale 835-char owui-session is present on the first two reads;
+          // the fresh token cookie is committed by the OIDC exchange later.
+          return reads < 3
+              ? {'owui-session': 'eyJhbGciOiJIUzI1NiJ9.legacy.SIGNATURE'}
+              : {
+                  'owui-session': 'eyJhbGciOiJIUzI1NiJ9.legacy.SIGNATURE',
+                  'token': jwt,
+                };
+        },
+        ownsCapture: () async => true,
+        delay: noDelay,
+        now: DateTime.now,
+        maxAttempts: 4,
+      );
+
+      check(result.found).isTrue();
+      check(result.cookies['token']).equals(jwt);
+      check(reads).equals(3);
+    });
+
+    test('waits for a different token when isExpectedToken is set', () async {
+      var reads = 0;
+      final result = await pollSsoSessionCookie(
+        readCookies: () async {
+          reads++;
+          return {'token': reads < 3 ? 'stale-token' : 'fresh-token'};
+        },
+        ownsCapture: () async => true,
+        delay: noDelay,
+        now: DateTime.now,
+        maxAttempts: 4,
+        isExpectedToken: (value) => value != 'stale-token',
+      );
+
+      check(result.found).isTrue();
+      check(result.cookies['token']).equals('fresh-token');
+      check(reads).equals(3);
     });
 
     test('stops at the attempt budget when the cookie never appears', () async {
@@ -530,6 +621,36 @@ void main() {
       check(result.superseded).isFalse();
       // Far fewer than 20 reads: the timeout cut the poll short.
       check(reads < 20).isTrue();
+    });
+  });
+
+  group('shouldRetrySsoSessionValidation', () {
+    DioException status(int code) => DioException(
+          requestOptions: RequestOptions(path: '/api/v1/auths/'),
+          response: Response(
+            requestOptions: RequestOptions(path: '/api/v1/auths/'),
+            statusCode: code,
+          ),
+          type: DioExceptionType.badResponse,
+        );
+
+    test('allows one bounded retry on a 401 validation response', () {
+      check(shouldRetrySsoSessionValidation(status(401), retryUsed: false))
+          .isTrue();
+      check(shouldRetrySsoSessionValidation(status(401), retryUsed: true))
+          .isFalse();
+    });
+
+    test('does not retry non-401 or non-Dio failures', () {
+      check(shouldRetrySsoSessionValidation(status(500), retryUsed: false))
+          .isFalse();
+      check(shouldRetrySsoSessionValidation(null, retryUsed: false)).isFalse();
+      check(
+        shouldRetrySsoSessionValidation(
+          const FormatException('bad token'),
+          retryUsed: false,
+        ),
+      ).isFalse();
     });
   });
 

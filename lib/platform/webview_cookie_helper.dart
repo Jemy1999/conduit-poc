@@ -22,13 +22,30 @@ final Set<WebsiteDataType> _appleWebsiteDataTypes = <WebsiteDataType>{
   WebsiteDataType.WKWebsiteDataTypeServiceWorkerRegistrations,
 };
 
-/// Deletes cookies and verifies the empty-store postcondition when the
-/// platform reports `false`. Android uses `false` both for "nothing removed"
-/// and some failures, so the boolean alone is not a safe freshness boundary.
+/// Deletes cookies and verifies the empty-store postcondition.
+///
+/// Android uses `false` both for "nothing removed" and some failures, so the
+/// boolean alone is not a safe freshness boundary; its `getAllCookies` is
+/// unimplemented, so a non-throwing delete is trusted there.
+///
+/// On iOS ([verifyAfterSuccess], enabled by `WebViewCookieHelper`), even a
+/// `true` from `deleteAllCookies` is checked with `remainingCookieCount` and
+/// one extra delete+verify round is attempted if cookies survive (for example
+/// a WKHTTPCookieStore write committed just after the first deletion).
+///
+/// If cookies still survive after that single retry, the helper logs a redacted
+/// warning (count and sorted names only) and returns true instead of hard-
+/// blocking the SSO WebView: a concurrent proxy/OIDC renewal can legitimately
+/// rewrite a cookie right after deletion, and blocking here leaves the user
+/// with no diagnostics and no recovery path. The downstream SSO capture
+/// accepts only `token` and filters out legacy `owui-session`, so stale
+/// credentials still cannot be used.
 @visibleForTesting
 Future<bool> deleteAllWebViewCookiesWithVerification({
   required Future<bool> Function() deleteAllCookies,
   required Future<int> Function() remainingCookieCount,
+  Future<List<String>> Function()? remainingCookieNames,
+  bool verifyAfterSuccess = false,
 }) async {
   final bool deleted;
   try {
@@ -36,9 +53,10 @@ Future<bool> deleteAllWebViewCookiesWithVerification({
   } catch (_) {
     return false;
   }
-  if (deleted) return true;
+  if (deleted && !verifyAfterSuccess) return true;
+
   try {
-    return await remainingCookieCount() == 0;
+    if (await remainingCookieCount() == 0) return true;
   } on UnimplementedError {
     // Android cannot enumerate cookies (getAllCookies is unimplemented in
     // flutter_inappwebview_android), and its `false` from removeAllCookies
@@ -48,8 +66,43 @@ Future<bool> deleteAllWebViewCookiesWithVerification({
     // verification is unavailable the non-throwing delete is the postcondition.
     return true;
   } catch (_) {
+    // Enumeration failing after a successful delete must not turn a working
+    // clear into a hard failure; a failed delete still returns false.
+    return deleted;
+  }
+  if (!deleted) return false;
+
+  // iOS: one bounded retry so cookies committed right after the first delete
+  // cannot survive into the next SSO WebView.
+  int? remainingAfterRetry;
+  try {
+    if (!await deleteAllCookies()) return false;
+    remainingAfterRetry = await remainingCookieCount();
+    if (remainingAfterRetry == 0) return true;
+  } on UnimplementedError {
+    return true;
+  } catch (_) {
     return false;
   }
+
+  // Degrade to a redacted warning rather than a hard block: see doc comment.
+  List<String>? names;
+  if (remainingCookieNames != null) {
+    try {
+      names = (await remainingCookieNames()).toList()..sort();
+    } catch (_) {
+      names = null;
+    }
+  }
+  DebugLogger.warning(
+    'webview-cookie-clear-degraded',
+    scope: 'auth/webview',
+    data: {
+      'remainingCookieCount': remainingAfterRetry,
+      'remainingCookieNames': names,
+    },
+  );
+  return true;
 }
 
 /// Check if WebView is supported on the current platform.
@@ -196,6 +249,11 @@ class WebViewCookieHelper {
     return deleteAllWebViewCookiesWithVerification(
       deleteAllCookies: manager.deleteAllCookies,
       remainingCookieCount: () async => (await manager.getAllCookies()).length,
+      remainingCookieNames: () async =>
+          (await manager.getAllCookies()).map((cookie) => cookie.name).toList(),
+      // iOS can enumerate cookies, so always verify the empty store; Android
+      // keeps its UnimplementedError fallback.
+      verifyAfterSuccess: Platform.isIOS,
     );
   }
 

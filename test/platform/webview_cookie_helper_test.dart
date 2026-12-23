@@ -229,5 +229,71 @@ void main() {
         );
       },
     );
+
+    test(
+      'iOS verifies a successful delete and accepts an empty store',
+      () async {
+        var deleteCalls = 0;
+        var actualCount = 1;
+        final result = await deleteAllWebViewCookiesWithVerification(
+          deleteAllCookies: () async {
+            deleteCalls++;
+            actualCount = 0;
+            return true;
+          },
+          remainingCookieCount: () async => actualCount,
+          verifyAfterSuccess: true,
+        );
+
+        expect(result, isTrue);
+        expect(deleteCalls, 1);
+      },
+    );
+
+    test('iOS retries once when the first delete leaves a stale cookie',
+        () async {
+      var deleteCalls = 0;
+      var remaining = 1;
+      final result = await deleteAllWebViewCookiesWithVerification(
+        deleteAllCookies: () async {
+          deleteCalls++;
+          // First delete reports success but WKHTTPCookieStore still holds the
+          // stale owui-session; the second delete removes it.
+          if (deleteCalls >= 2) remaining = 0;
+          return true;
+        },
+        remainingCookieCount: () async => remaining,
+        verifyAfterSuccess: true,
+      );
+
+      expect(result, isTrue);
+      expect(deleteCalls, 2);
+    });
+
+    test('iOS degrades with a warning when a cookie survives the retry',
+        () async {
+      // A concurrent OIDC/proxy renewal can rewrite a cookie right after the
+      // bounded retry. Returning true avoids a hard block with no diagnostics;
+      // the redacted warning reports count/names only, and downstream SSO
+      // capture still accepts only `token` and filters legacy `owui-session`.
+      var deleteCalls = 0;
+      var nameReads = 0;
+      final result = await deleteAllWebViewCookiesWithVerification(
+        deleteAllCookies: () async {
+          deleteCalls++;
+          return true;
+        },
+        remainingCookieCount: () async => 1,
+        remainingCookieNames: () async {
+          nameReads++;
+          return const ['owui-session'];
+        },
+        verifyAfterSuccess: true,
+      );
+
+      expect(result, isTrue);
+      expect(deleteCalls, 2);
+      expect(nameReads, 1);
+    });
   });
 }

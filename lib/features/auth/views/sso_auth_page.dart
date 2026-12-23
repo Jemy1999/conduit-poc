@@ -158,12 +158,31 @@ typedef SsoCookiePollResult = ({
   bool superseded,
 });
 
-/// Polls [readCookies] until a session cookie appears or the budget is spent.
+/// Whether a failed SSO session validation should trigger one bounded cookie
+/// refresh and re-validation round.
+///
+/// Only an HTTP 401 from `/api/v1/auths/` is eligible: it means the captured
+/// `token` was stale or the OIDC session had not switched yet. Other failures
+/// (network, 500, local validation errors) or an already-used retry fail
+/// immediately.
+@visibleForTesting
+bool shouldRetrySsoSessionValidation(
+  Object? error, {
+  required bool retryUsed,
+}) =>
+    !retryUsed &&
+    error is DioException &&
+    error.response?.statusCode == 401;
+
+/// Polls [readCookies] until an acceptable `token` cookie appears or the
+/// budget is spent.
 ///
 /// [ownsCapture] is re-checked before every read and after every delay, so a
 /// new page load (`_captureAttemptId`) or a session reset aborts the poll at
 /// the next boundary instead of capturing into a stale flow. [delay] and
 /// [now] are injected so the timing policy is unit-testable without waiting.
+/// [isExpectedToken] optionally narrows acceptance (e.g. a different `token`
+/// value after a 401); only `token` is ever considered, never `owui-session`.
 @visibleForTesting
 Future<SsoCookiePollResult> pollSsoSessionCookie({
   required Future<Map<String, String>> Function() readCookies,
@@ -171,6 +190,7 @@ Future<SsoCookiePollResult> pollSsoSessionCookie({
   required Future<void> Function(Duration) delay,
   required DateTime Function() now,
   required int maxAttempts,
+  bool Function(String value)? isExpectedToken,
   Duration interval = ssoSessionCookiePollInterval,
   Duration timeout = ssoSessionCookiePollTimeout,
 }) async {
@@ -188,7 +208,9 @@ Future<SsoCookiePollResult> pollSsoSessionCookie({
     if (!await ownsCapture()) {
       return (cookies: lastSeen, found: false, superseded: true);
     }
-    if (ssoSessionCookieValue(lastSeen) != null) {
+    final sessionValue = ssoSessionCookieValue(lastSeen);
+    if (sessionValue != null &&
+        (isExpectedToken == null || isExpectedToken(sessionValue))) {
       return (cookies: lastSeen, found: true, superseded: false);
     }
 
@@ -351,6 +373,13 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
 
     if (!mounted) return;
     if (!cookiesCleared) {
+      _updateSsoDiagnostics(
+        ssoSessionValidationDiagnostics(
+          cookies: const {},
+          sessionToken: '',
+          captureStage: 'webview-session-reset-failed',
+        ),
+      );
       setState(() {
         _error = AppLocalizations.of(context)!.ssoAuthFailed;
         _isLoading = false;
@@ -763,7 +792,9 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
         return false;
       }
 
-      final cookies = result.cookies;
+      // Keep only cookies relevant to the 0.14.2+ session so a leftover
+      // `owui-session` cannot ride along beside the fresh `token`.
+      final cookies = ssoSessionCookiesWithoutLegacy(result.cookies);
       final sessionValue = ssoSessionCookieValue(cookies)!;
       final capturedDiagnostics = ssoSessionValidationDiagnostics(
         cookies: cookies,
@@ -776,7 +807,7 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
         data: capturedDiagnostics,
       );
       _updateSsoDiagnostics(capturedDiagnostics);
-      await _handleSessionCookie(sessionValue, cookies);
+      await _handleSessionCookie(sessionValue, cookies, attemptId: attemptId);
       return true;
     } catch (e) {
       final errorDiagnostics = ssoSessionValidationDiagnostics(
@@ -908,15 +939,19 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
     }
   }
 
-  /// Completes SSO from a captured httpOnly session cookie.
+  /// Completes SSO from a captured httpOnly `token` cookie.
   ///
-  /// The cookie value is passed as an opaque credential; the auth manager
-  /// merges the full cookie set into the server's headers and validates the
-  /// session with `/api/v1/auths/` before publishing an authenticated state.
+  /// The cookie set is merged into the server's headers and the auth manager
+  /// validates the session with `/api/v1/auths/` using both Cookie and Bearer
+  /// before publishing an authenticated state. A 401 can mean the captured
+  /// `token` was stale while the OIDC session was still switching, so one
+  /// bounded poll for a different `token` plus one re-validation is allowed
+  /// before the error page is shown.
   Future<void> _handleSessionCookie(
     String sessionValue,
-    Map<String, String> cookies,
-  ) async {
+    Map<String, String> cookies, {
+    required int attemptId,
+  }) async {
     if (_tokenCaptured || !mounted || _sessionResetInProgress) return;
 
     DebugLogger.auth('Handling captured SSO session cookie', scope: 'auth/sso');
@@ -928,55 +963,136 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
 
     // Capture localized error message before async gap
     final ssoFailedMessage = AppLocalizations.of(context)!.ssoAuthFailed;
+    final authActions = ref.read(authActionsProvider);
 
-    try {
-      final authActions = ref.read(authActionsProvider);
-      final success = await authActions.loginWithSessionCookie(
-        cookies: cookies,
-        sessionToken: sessionValue,
-        expectedServerConfig: _ssoServerConfig,
-        onValidationDiagnostics: _updateSsoDiagnostics,
-      );
+    var currentCookies = cookies;
+    var currentToken = sessionValue;
+    var retryUsed = false;
+    var validationDiagnosticsReported = false;
+    var success = false;
+    Object? lastError;
 
-      if (!mounted) return;
-
-      if (!success) {
-        _updateSsoDiagnostics(
-          ssoSessionValidationDiagnostics(
-            cookies: cookies,
-            sessionToken: sessionValue,
-            captureStage: 'commit-failed',
-          ),
-        );
-        setState(() {
-          _error = ssoFailedMessage;
-          _isLoading = false;
-          _tokenCaptured = false;
-        });
+    for (var round = 0; round < 2; round++) {
+      if (!mounted ||
+          _sessionResetInProgress ||
+          attemptId != _captureAttemptId) {
+        return;
       }
+      validationDiagnosticsReported = false;
+      try {
+        success = await authActions.loginWithSessionCookie(
+          cookies: currentCookies,
+          sessionToken: currentToken,
+          expectedServerConfig: _ssoServerConfig,
+          onValidationDiagnostics: (diagnostics) {
+            if (diagnostics['captureStage'] == 'validation-failed') {
+              validationDiagnosticsReported = true;
+            }
+            _updateSsoDiagnostics(diagnostics);
+          },
+        );
+        lastError = null;
+        break;
+      } catch (e) {
+        lastError = e;
+        final serverUrl = _serverUrl;
+        if (!shouldRetrySsoSessionValidation(e, retryUsed: retryUsed) ||
+            serverUrl == null ||
+            !mounted ||
+            _sessionResetInProgress ||
+            attemptId != _captureAttemptId) {
+          break;
+        }
+        retryUsed = true;
+        try {
+          final refreshed = await pollSsoSessionCookie(
+            readCookies: () =>
+                NativeCookieManager.getCookiesForUrl('$serverUrl/'),
+            ownsCapture: () => _captureAttemptOwnsTrustedOrigin(attemptId),
+            delay: Future<void>.delayed,
+            now: DateTime.now,
+            maxAttempts: ssoSessionCookiePollAttempts(),
+            isExpectedToken: (value) => value != currentToken,
+          );
+          if (refreshed.superseded) return;
+          if (!refreshed.found) break;
+          final nextCookies =
+              ssoSessionCookiesWithoutLegacy(refreshed.cookies);
+          final nextToken = ssoSessionCookieValue(nextCookies);
+          if (nextToken == null || nextToken == currentToken) break;
+          currentCookies = nextCookies;
+          currentToken = nextToken;
+          DebugLogger.auth(
+            'sso-session-validation-retry',
+            scope: 'auth/sso',
+            data: {'attempt': 2, 'sessionTokenLength': currentToken.length},
+          );
+        } catch (pollError) {
+          DebugLogger.log(
+            'sso-session-validation-retry-poll-failed',
+            scope: 'auth/sso',
+            data: {'errorType': pollError.runtimeType.toString()},
+          );
+          break;
+        }
+      }
+    }
+
+    if (!mounted || attemptId != _captureAttemptId || _sessionResetInProgress) {
+      return;
+    }
+
+    if (success) {
       // On success the router redirects to the authenticated area, exactly as
       // in _handleToken; no explicit context.go() here avoids race conditions.
-    } catch (e) {
+      return;
+    }
+
+    if (lastError != null) {
       DebugLogger.error(
         'sso-session-cookie-handling-failed',
         scope: 'auth/sso',
-        data: {'errorType': e.runtimeType.toString()},
+        data: {'errorType': lastError.runtimeType.toString()},
       );
-      if (!mounted) return;
-      final failureDiagnostics = ssoSessionValidationDiagnostics(
-        cookies: cookies,
-        sessionToken: sessionValue,
-        captureStage: 'validation-failed',
-        statusCode: e is DioException ? e.response?.statusCode : null,
-        errorType: e.runtimeType.toString(),
-      );
-      _updateSsoDiagnostics(failureDiagnostics);
+      // The validation hop already emits accurate diagnostics (including the
+      // real `cookieHeaderPresent` from the configured headers). Only supply a
+      // fallback when that hop did not report a failure, so the card cannot
+      // overwrite a true value with a default false.
+      if (!validationDiagnosticsReported) {
+        _updateSsoDiagnostics(
+          ssoSessionValidationDiagnostics(
+            cookies: currentCookies,
+            sessionToken: currentToken,
+            cookieHeaderPresent: currentCookies.isNotEmpty,
+            captureStage: 'validation-failed',
+            statusCode: lastError is DioException
+                ? lastError.response?.statusCode
+                : null,
+            errorType: lastError.runtimeType.toString(),
+          ),
+        );
+      }
       setState(() {
-        _error = e.toString();
+        _error = lastError.toString();
         _isLoading = false;
         _tokenCaptured = false;
       });
+      return;
     }
+
+    _updateSsoDiagnostics(
+      ssoSessionValidationDiagnostics(
+        cookies: currentCookies,
+        sessionToken: currentToken,
+        cookieHeaderPresent: currentCookies.isNotEmpty,
+        captureStage: 'commit-failed',
+      ),
+    );
+    setState(() {
+      _error = ssoFailedMessage;
+      _isLoading = false;
+      _tokenCaptured = false;
+    });
   }
 
   void _onWebResourceError(WebResourceRequest request, WebResourceError error) {
@@ -1060,6 +1176,13 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
             return;
           }
           if (!cookiesCleared) {
+            _updateSsoDiagnostics(
+              ssoSessionValidationDiagnostics(
+                cookies: const {},
+                sessionToken: '',
+                captureStage: 'webview-session-reset-failed',
+              ),
+            );
             setState(() {
               _error = AppLocalizations.of(context)!.ssoAuthFailed;
               _isLoading = false;

@@ -3,34 +3,62 @@ import 'package:meta/meta.dart';
 /// The httpOnly cookie Open WebUI 0.14.2+ uses for session authentication.
 ///
 /// Its value is a JWT that the native cookie store can read even though the
-/// WebView's `document.cookie` cannot.
+/// WebView's `document.cookie` cannot. Browser probing on 0.14.2/0.14.3
+/// confirmed this is the only cookie `/api/v1/auths/` accepts; `token` is
+/// issued ~200ms after `/auth?oauth=1` when the OIDC exchange commits.
 @visibleForTesting
 const String ssoSessionCookieName = 'token';
 
-/// The 0.14.1 session cookie, kept as a fallback for older servers.
+/// Legacy 0.14.1 cookie name, kept only to filter stale entries out of
+/// captured cookies.
+///
+/// Real-device diagnostics plus browser probing proved 0.14.2/0.14.3 reject
+/// `owui-session` as both Cookie and Bearer (401), while a fresh login replaces
+/// it with `token`. Accepting it as a fallback made the cookie poll stop on a
+/// leftover 835-char JWT before `token` was ever written, so it must never be
+/// treated as a session credential.
 @visibleForTesting
 const String legacySsoSessionCookieName = 'owui-session';
 
-/// Extracts the Open WebUI session cookie value from a cookie map.
+/// Returns the original key of the accepted `token` cookie, or null.
 ///
-/// The primary `token` cookie (0.14.2+) wins over the legacy `owui-session`
-/// cookie (0.14.1). Cookie names are matched case-insensitively and the value
-/// is trimmed; returns null when neither cookie is present or both are empty.
-/// Kept pure so cookie recognition can be unit tested without a WebView or
-/// native channel.
+/// Matching is case-insensitive and the value must be non-empty. Kept pure so
+/// cookie recognition and diagnostics can be unit tested without a WebView.
 @visibleForTesting
-String? ssoSessionCookieValue(Map<String, String> cookies) {
-  const names = [ssoSessionCookieName, legacySsoSessionCookieName];
-  for (final name in names) {
-    for (final entry in cookies.entries) {
-      if (entry.key.toLowerCase() == name) {
-        final value = entry.value.trim();
-        if (value.isNotEmpty) return value;
-      }
+String? ssoAcceptedCookieName(Map<String, String> cookies) {
+  for (final entry in cookies.entries) {
+    if (entry.key.toLowerCase() == ssoSessionCookieName &&
+        entry.value.trim().isNotEmpty) {
+      return entry.key;
     }
   }
   return null;
 }
+
+/// Extracts the Open WebUI session cookie value from a cookie map.
+///
+/// Only `token` (0.14.2+) is a valid session credential. The legacy
+/// `owui-session` cookie is deliberately ignored: real-device diagnostics
+/// showed a leftover `owui-session` caused the bounded poll to stop on round
+/// one and always failed validation with 401 on 0.14.3. Returns null when no
+/// non-empty `token` cookie is present.
+@visibleForTesting
+String? ssoSessionCookieValue(Map<String, String> cookies) {
+  final name = ssoAcceptedCookieName(cookies);
+  return name == null ? null : cookies[name]!.trim();
+}
+
+/// Drops legacy `owui-session` entries from captured cookies.
+///
+/// Prevents a stale 0.14.1 cookie from riding along in the merged `Cookie`
+/// header next to the fresh `token` cookie.
+@visibleForTesting
+Map<String, String> ssoSessionCookiesWithoutLegacy(
+  Map<String, String> cookies,
+) =>
+    Map<String, String>.from(cookies)
+      ..removeWhere(
+          (key, _) => key.toLowerCase() == legacySsoSessionCookieName);
 
 /// Non-secret diagnostics for a captured SSO cookie set.
 ///
@@ -45,6 +73,7 @@ Map<String, Object?> ssoCookieDiagnostics(Map<String, String> cookies) {
   return <String, Object?>{
     'cookieCount': cookies.length,
     'cookieNames': names,
+    'acceptedCookieName': ssoAcceptedCookieName(cookies),
     'hasSessionCookie': token != null,
     'sessionValueLength': token?.length ?? 0,
     // A JWT header starts with "eyJ"; three chars identify the shape without

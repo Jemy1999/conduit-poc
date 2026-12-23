@@ -146,11 +146,13 @@ class ApiAuthInterceptor extends Interceptor {
     }
   }
 
-  /// Session cookie names Open WebUI uses with `features.auth_sessions=true`.
+  /// Cookie names recognized as Open WebUI session cookies for detection.
   ///
-  /// 0.14.2 uses the httpOnly `token` cookie (a JWT); 0.14.1 used the opaque
-  /// `owui-session` cookie. Both are captured by the SSO flow, so both must be
-  /// recognized when the global client is rebuilt without an explicit mode.
+  /// 0.14.2/0.14.3 use the httpOnly `token` cookie (a JWT); `owui-session` is a
+  /// legacy 0.14.1 name retained only for proxy-cookie detection. SSO session
+  /// capture accepts `token` exclusively, because real-device diagnostics
+  /// proved a leftover `owui-session` is rejected with 401 on 0.14.3. Detection
+  /// here never suppresses Bearer, so keeping the legacy name is harmless.
   static const Set<String> _sessionCookieNames = {'token', 'owui-session'};
 
   /// Whether this client carries an Open WebUI httpOnly session cookie.
