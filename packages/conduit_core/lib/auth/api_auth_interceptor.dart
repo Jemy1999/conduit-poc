@@ -153,21 +153,25 @@ class ApiAuthInterceptor extends Interceptor {
   /// recognized when the global client is rebuilt without an explicit mode.
   static const Set<String> _sessionCookieNames = {'token', 'owui-session'};
 
-  /// Whether this client authenticates by an Open WebUI httpOnly session
-  /// cookie instead of a bearer token.
+  /// Whether this client carries an Open WebUI httpOnly session cookie.
   ///
-  /// Browser probing showed `/api/v1/auths/` answers 401 only when no valid
-  /// cookie is present; a Bearer header alongside a valid cookie is still 200.
-  /// The cookie is therefore what authenticates, and this mode omits the
-  /// redundant Bearer. An explicit `cookieSessionMode` wins; otherwise the
-  /// configured `Cookie` header is inspected for either session cookie whose
-  /// value is also the account's bearer value. Requiring that equality keeps
-  /// proxy sign-ins bearer-free-safe: a proxy capture can carry Open WebUI's
-  /// own cookies too, but its bearer comes from the proxy's trusted headers.
-  /// The `token` cookie must additionally look like a JWT; `owui-session` is
-  /// an opaque id and is trusted by value equality alone. Detection keeps
-  /// cookie sessions bearer-free across client rebuilds and app restarts
-  /// without adding a persisted field to the freezed server config.
+  /// The full browser probing matrix on 0.14.2/0.14.3 showed `/api/v1/auths/`
+  /// answers 200 for Cookie alone, Bearer alone with a valid token, and
+  /// Cookie + Bearer together; 401 comes only from a missing or invalid token.
+  /// Sending both credentials is therefore the widest-coverage double
+  /// insurance: if the Cookie header is dropped for any reason, a valid Bearer
+  /// still authenticates, and vice versa. This getter reports detection only
+  /// and no longer suppresses the Bearer header.
+  ///
+  /// An explicit `cookieSessionMode` wins; otherwise the configured `Cookie`
+  /// header is inspected for either session cookie whose value is also the
+  /// account's bearer value. Requiring that equality keeps proxy sign-ins
+  /// distinguishable: a proxy capture can carry Open WebUI's own cookies too,
+  /// but its bearer comes from the proxy's trusted headers. The `token` cookie
+  /// must additionally look like a JWT; `owui-session` is an opaque id and is
+  /// trusted by value equality alone. Detection keeps cookie session clients
+  /// identifiable across rebuilds and app restarts without adding a persisted
+  /// field to the freezed server config.
   bool get cookieSessionMode {
     final override = _cookieSessionModeOverride;
     if (override != null) return override;
@@ -332,14 +336,14 @@ class ApiAuthInterceptor extends Interceptor {
       }
     }
 
-    // Cookie sessions authenticate by the httpOnly `token` cookie; the Bearer
-    // header is redundant there and is omitted. (Probing showed it is not the
-    // cause of 401: a Bearer alongside a valid cookie is still 200.) Proxy-auth
-    // and ordinary token sign-ins still rely on Bearer.
+    // Send both credentials whenever a token is available. Probing on 0.14.2/
+    // 0.14.3 showed Cookie + Bearer is 200, as is either credential alone when
+    // valid; 401 comes only from a missing or invalid token. Keeping Bearer
+    // alongside the session Cookie covers both transport paths as double
+    // insurance (including proxy-auth and ordinary token sign-ins).
     if (authMode != _EndpointAuthMode.public &&
         token != null &&
-        token.isNotEmpty &&
-        !cookieSessionMode) {
+        token.isNotEmpty) {
       options.headers['Authorization'] = 'Bearer $token';
     }
 

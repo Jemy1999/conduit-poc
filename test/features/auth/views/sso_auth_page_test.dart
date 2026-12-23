@@ -260,7 +260,7 @@ void main() {
   });
 
   group('shouldCapturePlaintextSsoToken', () {
-    test('disabled on session-cookie servers where Bearer gets a 401', () {
+    test('disabled on session-cookie servers where the JWT is httpOnly', () {
       // A stale 0.13-era JWT in document.cookie / localStorage must not race
       // ahead of the httpOnly cookie path on these servers.
       check(shouldCapturePlaintextSsoToken('0.14.1')).isFalse();
@@ -275,7 +275,7 @@ void main() {
       check(shouldCapturePlaintextSsoToken('0.14.0-rc1')).isTrue();
     });
 
-    test('fails closed on unknown versions so no Bearer is sent', () {
+    test('fails closed on unknown versions so native cookie capture runs', () {
       for (final version in [null, '', 'main', 'nightly']) {
         check(
           because: '$version',
@@ -351,6 +351,63 @@ void main() {
 
       check(diagnostics['cookieCount']).equals(0);
       check(diagnostics['hasSessionCookie']).isFalse();
+    });
+  });
+
+  group('ssoSessionValidationDiagnostics', () {
+    const secret =
+        'eyJhbGciOiJIUzI1NiJ9.SECRET_PAYLOAD.SIGNATURE_VALUE_FOR_TEST';
+    const cookies = {
+      'token': secret,
+      'oauth_session_id': 'session-value',
+    };
+
+    test('reports validation transport facts without leaking the token', () {
+      final diagnostics = ssoSessionValidationDiagnostics(
+        cookies: cookies,
+        sessionToken: secret,
+        cookieHeaderPresent: true,
+        captureStage: 'validation-failed',
+        statusCode: 401,
+        errorType: 'DioException',
+      );
+      final serialized = diagnostics.toString();
+
+      check(diagnostics['cookieCount']).equals(2);
+      check(diagnostics['cookieNames'] as List<String>).deepEquals([
+        'oauth_session_id',
+        'token',
+      ]);
+      check(diagnostics['hasSessionCookie']).isTrue();
+      check(diagnostics['sessionValueLength']).equals(secret.length);
+      check(diagnostics['sessionValuePrefix']).equals('eyJ');
+      check(diagnostics['cookieHeaderPresent']).isTrue();
+      check(diagnostics['sessionTokenLength']).equals(secret.length);
+      check(diagnostics['captureStage']).equals('validation-failed');
+      check(diagnostics['statusCode']).equals(401);
+      check(diagnostics['errorType']).equals('DioException');
+      check(serialized.contains(secret)).isFalse();
+      check(serialized.contains('SECRET_PAYLOAD')).isFalse();
+      check(serialized.contains('SIGNATURE_VALUE_FOR_TEST')).isFalse();
+      check(serialized.contains('session-value')).isFalse();
+    });
+
+    test('formats stable copyable lines that stay redacted', () {
+      final diagnostics = ssoSessionValidationDiagnostics(
+        cookies: cookies,
+        sessionToken: secret,
+        cookieHeaderPresent: false,
+        captureStage: 'cookie-missing',
+      );
+      final text = formatSsoSessionDiagnostics(diagnostics);
+
+      check(text).contains('captureStage: cookie-missing');
+      check(text).contains('cookieHeaderPresent: false');
+      check(text).contains('cookieNames: oauth_session_id, token');
+      check(text).contains('statusCode: null');
+      check(text.contains(secret)).isFalse();
+      check(text.contains('SECRET_PAYLOAD')).isFalse();
+      check(text.contains('session-value')).isFalse();
     });
   });
 

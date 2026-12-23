@@ -106,12 +106,14 @@ class AuthActions {
     required Map<String, String> cookies,
     required String sessionToken,
     ServerConfig? expectedServerConfig,
+    void Function(Map<String, Object?> diagnostics)? onValidationDiagnostics,
   }) {
     return _completeOpenWebUiAuth(
       () => _auth.loginWithSessionCookie(
         cookies: cookies,
         sessionToken: sessionToken,
         expectedServerConfig: expectedServerConfig,
+        onValidationDiagnostics: onValidationDiagnostics,
       ),
     );
   }

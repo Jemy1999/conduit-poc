@@ -312,7 +312,10 @@ void main() {
       expect(interceptor.authToken, 'settled-session');
     });
 
-    test('cookie session mode omits bearer and keeps the session cookie', () async {
+    test('cookie session mode sends bearer alongside the session cookie',
+        () async {
+      // Full browser matrix: Cookie + Bearer is 200 when the token is valid,
+      // so do not suppress Bearer just because a session cookie is detected.
       final interceptor = ApiAuthInterceptor(
         serverUrl: _serverUrl,
         authToken: _sessionJwt,
@@ -327,14 +330,11 @@ void main() {
 
       expect(forwarded, isNotNull);
       expect(interceptor.cookieSessionMode, isTrue);
-      expect(
-        forwarded!.headers.keys.map((key) => key.toLowerCase()),
-        isNot(contains('authorization')),
-      );
+      expect(forwarded!.headers['Authorization'], 'Bearer $_sessionJwt');
       expect(forwarded.headers['Cookie'], 'token=$_sessionJwt; ui=abc');
     });
 
-    test('explicit cookie session mode omits bearer without a token cookie', () async {
+    test('explicit cookie session mode still sends bearer', () async {
       final interceptor = ApiAuthInterceptor(
         serverUrl: _serverUrl,
         authToken: 'opaque-session',
@@ -350,10 +350,7 @@ void main() {
 
       expect(forwarded, isNotNull);
       expect(interceptor.cookieSessionMode, isTrue);
-      expect(
-        forwarded!.headers.keys.map((key) => key.toLowerCase()),
-        isNot(contains('authorization')),
-      );
+      expect(forwarded!.headers['Authorization'], 'Bearer opaque-session');
       expect(forwarded.headers['Cookie'], 'proxy_session=abc');
     });
 
@@ -372,18 +369,17 @@ void main() {
 
       expect(forwarded, isNotNull);
       expect(interceptor.cookieSessionMode, isTrue);
-      expect(
-        forwarded!.headers.keys.map((key) => key.toLowerCase()),
-        isNot(contains('authorization')),
-      );
+      expect(forwarded!.headers['Authorization'], 'Bearer $_sessionJwt');
+      expect(forwarded.headers['cOoKiE'], 'token=$_sessionJwt');
     });
 
-    test('a committed session-cookie client stays bearer-free after rebuild',
+    test('a committed session-cookie client keeps both credentials after rebuild',
         () async {
       // loginWithSessionCookie commits a cookie-bearing config and the cookie
       // value as the token; the global ApiService is then rebuilt from them
       // with no explicit cookieSessionMode. Detection must still find the
-      // session cookie wherever it sits in the header and keep Bearer off.
+      // session cookie wherever it sits in the header, while Bearer stays on
+      // as the second credential.
       final interceptor = ApiAuthInterceptor(
         serverUrl: _serverUrl,
         authToken: _sessionJwt,
@@ -398,19 +394,16 @@ void main() {
 
       expect(forwarded, isNotNull);
       expect(interceptor.cookieSessionMode, isTrue);
-      expect(
-        forwarded!.headers.keys.map((key) => key.toLowerCase()),
-        isNot(contains('authorization')),
-      );
+      expect(forwarded!.headers['Authorization'], 'Bearer $_sessionJwt');
       expect(forwarded.headers['Cookie'], contains('token=$_sessionJwt'));
     });
 
-    test('an owui-session cookie session stays bearer-free after rebuild',
+    test('an owui-session cookie session keeps both credentials after rebuild',
         () async {
       // Open WebUI 0.14.1 (features.auth_sessions=true) stores an opaque
       // `owui-session` cookie instead of a JWT `token`. The global ApiService
       // is rebuilt without an explicit cookieSessionMode, so auto-detection
-      // must recognize this cookie and keep the Bearer header off.
+      // must recognize this cookie and still send Bearer as double insurance.
       const sessionId = 'opaque-owui-session-id-0.14.1';
       final interceptor = ApiAuthInterceptor(
         serverUrl: _serverUrl,
@@ -426,10 +419,7 @@ void main() {
 
       expect(forwarded, isNotNull);
       expect(interceptor.cookieSessionMode, isTrue);
-      expect(
-        forwarded!.headers.keys.map((key) => key.toLowerCase()),
-        isNot(contains('authorization')),
-      );
+      expect(forwarded!.headers['Authorization'], 'Bearer $sessionId');
       expect(
         forwarded.headers['Cookie'],
         contains('owui-session=$sessionId'),
@@ -442,7 +432,7 @@ void main() {
       // yields the root-path cookies (token, oauth_session_id, oauth_id_token)
       // but not the path-scoped refresh_token. The merged Cookie header must
       // carry every captured name/value once, semicolon-separated, with the
-      // full JWT value intact.
+      // full JWT value intact, alongside `Authorization: Bearer`.
       const cookieNames = ['token', 'oauth_session_id', 'oauth_id_token'];
       final cookieHeader = cookieNames
           .map((name) => name == 'token' ? '$name=$_sessionJwt' : '$name=$name-value')
@@ -451,7 +441,6 @@ void main() {
         serverUrl: _serverUrl,
         authToken: _sessionJwt,
         customHeaders: {'Cookie': cookieHeader},
-        cookieSessionMode: true,
       );
       final handler = _TestRequestInterceptorHandler();
       interceptor.onRequest(
@@ -479,18 +468,15 @@ void main() {
           .toList();
       expect(sentNames, hasLength(cookieNames.length));
       expect(sentNames.toSet(), equals(cookieNames.toSet()));
-      expect(
-        forwarded.headers.keys.map((key) => key.toLowerCase()),
-        isNot(contains('authorization')),
-      );
+      expect(forwarded.headers['Authorization'], 'Bearer $_sessionJwt');
     });
 
-    test('a stale plaintext JWT would send bearer on the session endpoint',
-        () async {
-      // Documents the failure behind the SSO 401: this is the request produced
-      // when a stale document.cookie / localStorage JWT is handed to
-      // loginWithApiKey. Open WebUI 0.14.2 refuses it, which is why the SSO
-      // capture layer gates those strategies off on session-auth servers.
+    test('a token-only client sends bearer on the session endpoint', () async {
+      // Browser probing showed `/api/v1/auths/` answers 200 for a valid Bearer
+      // alone and 401 only for a missing/invalid token. The plaintext gate on
+      // session-auth servers keeps stale document.cookie/localStorage values
+      // from winning the race; this documents header injection for token-only
+      // sign-ins.
       final interceptor = ApiAuthInterceptor(
         serverUrl: _serverUrl,
         authToken: _sessionJwt,

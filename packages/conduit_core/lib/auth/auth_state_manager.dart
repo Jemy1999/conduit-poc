@@ -29,6 +29,8 @@ import 'package:conduit_core/auth/browser_sign_in/browser_sign_in_service.dart';
 import 'package:conduit_core/auth/token_validator.dart';
 import 'package:conduit_core/auth/openwebui_two_step.dart';
 import 'package:conduit_core/auth/sign_in_failure.dart';
+import 'package:conduit_core/auth/sso_session_diagnostics.dart'
+    show ssoSessionValidationDiagnostics;
 import 'package:conduit_core/models/browser_sign_in_config.dart';
 import 'package:conduit_core/models/browser_sign_in_session.dart';
 
@@ -1478,15 +1480,26 @@ class AuthStateManager extends _$AuthStateManager {
   /// session, and [sessionToken] (the `token` cookie value) is stored as the
   /// non-null token the auth state requires. No JWT is fabricated.
   ///
-  /// The user is validated with a cookie-scoped client against `/api/v1/auths/`
-  /// before anything is persisted. The already-validated session is then
-  /// committed through the same revision-owned path a proxy sign-in uses, so
-  /// the cookie-bearing config and the token are published atomically, the
-  /// logout fence is cleared, and dependent providers are invalidated.
+  /// The user is validated with a client carrying both the `Cookie` header and
+  /// `Authorization: Bearer <sessionToken>` against `/api/v1/auths/` before
+  /// anything is persisted. Full browser probing on 0.14.2/0.14.3 showed all
+  /// three combinations (Cookie only, Bearer only, both) return 200 with a
+  /// valid token, and 401 only when the token is missing or invalid; sending
+  /// both is the widest-coverage double insurance. The already-validated
+  /// session is then committed through the same revision-owned path a proxy
+  /// sign-in uses, so the cookie-bearing config and the token are published
+  /// atomically, the logout fence is cleared, and dependent providers are
+  /// invalidated.
+  ///
+  /// [onValidationDiagnostics] receives redacted, non-secret metadata about
+  /// the validation hop (cookie names, presence, token length, HTTP status and
+  /// error type) so the SSO error page can show actionable diagnostics on a
+  /// real device without exporting logs or leaking the credential.
   Future<bool> loginWithSessionCookie({
     required Map<String, String> cookies,
     required String sessionToken,
     ServerConfig? expectedServerConfig,
+    void Function(Map<String, Object?> diagnostics)? onValidationDiagnostics,
   }) async {
     final token = sessionToken.trim();
     if (token.isEmpty) {
@@ -1513,17 +1526,14 @@ class AuthStateManager extends _$AuthStateManager {
       ),
     );
 
-    // Validate the cookie-scoped session before persisting anything. The
+    // Validate the double-credential session before persisting anything. The
     // bearer slot is filled with the cookie value so the interceptor's
-    // required-endpoint check passes, but cookieSessionMode keeps the header
-    // off the wire: browser probing on 0.14.2 showed /api/v1/auths/ returns
-    // 401 only when no valid cookie is present (a Bearer alongside a valid
-    // cookie is still 200), so validation relies on the cookie alone.
+    // required-endpoint check passes AND `Authorization: Bearer` is sent
+    // alongside the `Cookie` header carried by configWithCookies.
     final validationApi = ApiService(
       serverConfig: configWithCookies,
       workerManager: ref.read(workerManagerProvider),
       authToken: token,
-      cookieSessionMode: true,
     );
     // Non-secret diagnostics for the cookie-validation hop. The Cookie header
     // is only reported as present/absent and by cookie name, never by value,
@@ -1534,33 +1544,55 @@ class AuthStateManager extends _$AuthStateManager {
     final cookieHeaderValue = cookieHeaderName.isEmpty
         ? null
         : configWithCookies.customHeaders[cookieHeaderName.first];
+    final cookieHeaderPresent =
+        cookieHeaderValue != null && cookieHeaderValue.isNotEmpty;
+    final startDiagnostics = ssoSessionValidationDiagnostics(
+      cookies: cookies,
+      sessionToken: token,
+      cookieHeaderPresent: cookieHeaderPresent,
+      captureStage: 'validation-start',
+    );
     DebugLogger.auth(
       'sso-session-validation-start',
       scope: 'auth/sso',
-      data: {
-        'cookieHeaderPresent':
-            cookieHeaderValue != null && cookieHeaderValue.isNotEmpty,
-        'cookieNames': cookies.keys.toList()..sort(),
-        'sessionTokenLength': token.length,
-      },
+      data: startDiagnostics,
     );
+    onValidationDiagnostics?.call(startDiagnostics);
     final User user;
     try {
       user = await validationApi.getCurrentUser(
         suppressAuthFailureNotification: true,
       );
-      DebugLogger.auth('sso-session-validation-ok', scope: 'auth/sso');
+      final okDiagnostics = ssoSessionValidationDiagnostics(
+        cookies: cookies,
+        sessionToken: token,
+        cookieHeaderPresent: cookieHeaderPresent,
+        captureStage: 'validation-ok',
+        statusCode: 200,
+      );
+      DebugLogger.auth(
+        'sso-session-validation-ok',
+        scope: 'auth/sso',
+        data: okDiagnostics,
+      );
+      onValidationDiagnostics?.call(okDiagnostics);
     } catch (error) {
+      final statusCode =
+          error is DioException ? error.response?.statusCode : null;
+      final failureDiagnostics = ssoSessionValidationDiagnostics(
+        cookies: cookies,
+        sessionToken: token,
+        cookieHeaderPresent: cookieHeaderPresent,
+        captureStage: 'validation-failed',
+        statusCode: statusCode,
+        errorType: error.runtimeType.toString(),
+      );
       DebugLogger.error(
         'sso-session-validation-failed',
         scope: 'auth/sso',
-        data: {
-          'errorType': error.runtimeType.toString(),
-          'statusCode': error is DioException
-              ? error.response?.statusCode
-              : null,
-        },
+        data: failureDiagnostics,
       );
+      onValidationDiagnostics?.call(failureDiagnostics);
       rethrow;
     } finally {
       validationApi.dispose();

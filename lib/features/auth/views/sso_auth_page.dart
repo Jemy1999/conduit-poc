@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:dio/dio.dart' show DioException;
 import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +13,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/auth/native_cookie_manager.dart';
 import '../../../platform/webview_cookie_helper.dart';
 
+import 'package:conduit_core/auth/sso_session_diagnostics.dart';
 import 'package:conduit_core/auth/webview_origin.dart';
 import 'package:conduit_core/models/backend_config.dart';
 import 'package:conduit_core/models/server_config.dart';
@@ -28,6 +31,10 @@ import 'package:conduit/l10n/app_localizations.dart';
 import 'package:conduit_core/features/auth/providers/unified_auth_providers.dart';
 
 import '../../../shared/widgets/connection_components.dart';
+
+// Keep the pure cookie/diagnostics helpers available to callers importing this
+// page (including its unit tests) without duplicating their implementation.
+export 'package:conduit_core/auth/sso_session_diagnostics.dart';
 
 /// Whether an SSO page is allowed to expose cookies or localStorage tokens.
 @visibleForTesting
@@ -110,60 +117,6 @@ int? nextSsoAuthRefreshGeneration({
 }) => tokenCaptureStarted || sessionResetInProgress
     ? null
     : currentGeneration + 1;
-
-/// The httpOnly cookie Open WebUI 0.14.2+ uses for session authentication.
-///
-/// Its value is a JWT that the native cookie store can read even though the
-/// WebView's `document.cookie` cannot.
-@visibleForTesting
-const String ssoSessionCookieName = 'token';
-
-/// The 0.14.1 session cookie, kept as a fallback for older servers.
-@visibleForTesting
-const String legacySsoSessionCookieName = 'owui-session';
-
-/// Extracts the Open WebUI session cookie value from a cookie map.
-///
-/// The primary `token` cookie (0.14.2+) wins over the legacy `owui-session`
-/// cookie (0.14.1). Cookie names are matched case-insensitively and the value
-/// is trimmed; returns null when neither cookie is present or both are empty.
-/// Kept pure so cookie recognition can be unit tested without a WebView or
-/// native channel.
-@visibleForTesting
-String? ssoSessionCookieValue(Map<String, String> cookies) {
-  const names = [ssoSessionCookieName, legacySsoSessionCookieName];
-  for (final name in names) {
-    for (final entry in cookies.entries) {
-      if (entry.key.toLowerCase() == name) {
-        final value = entry.value.trim();
-        if (value.isNotEmpty) return value;
-      }
-    }
-  }
-  return null;
-}
-
-/// Non-secret diagnostics for a captured SSO cookie set.
-///
-/// Only names, presence, count and a short non-identifying prefix of the
-/// session value are reported; the token itself is a credential and must
-/// never reach the logs. Kept pure so real-device captures can be reasoned
-/// about in unit tests without a WebView or native channel.
-@visibleForTesting
-Map<String, Object?> ssoCookieDiagnostics(Map<String, String> cookies) {
-  final token = ssoSessionCookieValue(cookies);
-  final names = cookies.keys.toList()..sort();
-  return <String, Object?>{
-    'cookieCount': cookies.length,
-    'cookieNames': names,
-    'hasSessionCookie': token != null,
-    'sessionValueLength': token?.length ?? 0,
-    // A JWT header starts with "eyJ"; three chars identify the shape without
-    // exposing enough of the credential to be useful to a log reader.
-    'sessionValuePrefix':
-        token == null || token.length < 3 ? '' : token.substring(0, 3),
-  };
-}
 
 /// Bounded poll budget for the httpOnly session cookie read.
 ///
@@ -310,6 +263,9 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
   bool _isLoading = true;
   bool _tokenCaptured = false;
   String? _error;
+  // Redacted, copyable diagnostics shown on the error page so real-device
+  // SSO failures can be diagnosed without log export. Never stores a token.
+  Map<String, Object?>? _ssoDiagnostics;
   String? _serverUrl;
   ServerConfig? _ssoServerConfig;
   int _captureAttemptId = 0; // Used to cancel stale retry sequences
@@ -793,29 +749,48 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
         // A superseded poll is not an auth failure: a new page load or reset
         // owns the flow now, so stay silent and let that flow handle capture.
         if (result.superseded) return false;
+        final missingDiagnostics = ssoSessionValidationDiagnostics(
+          cookies: result.cookies,
+          sessionToken: '',
+          captureStage: 'cookie-missing',
+        );
         DebugLogger.warning(
           'sso-session-cookie-missing',
           scope: 'auth/sso',
-          data: ssoCookieDiagnostics(result.cookies),
+          data: missingDiagnostics,
         );
+        _updateSsoDiagnostics(missingDiagnostics);
         return false;
       }
 
       final cookies = result.cookies;
       final sessionValue = ssoSessionCookieValue(cookies)!;
+      final capturedDiagnostics = ssoSessionValidationDiagnostics(
+        cookies: cookies,
+        sessionToken: sessionValue,
+        captureStage: 'cookie-captured',
+      );
       DebugLogger.auth(
         'Found Open WebUI httpOnly session cookie',
         scope: 'auth/sso',
-        data: ssoCookieDiagnostics(cookies),
+        data: capturedDiagnostics,
       );
+      _updateSsoDiagnostics(capturedDiagnostics);
       await _handleSessionCookie(sessionValue, cookies);
       return true;
     } catch (e) {
+      final errorDiagnostics = ssoSessionValidationDiagnostics(
+        cookies: const {},
+        sessionToken: '',
+        captureStage: 'cookie-read-failed',
+        errorType: e.runtimeType.toString(),
+      );
       DebugLogger.log(
         'Session cookie read failed during auth flow',
         scope: 'auth/sso',
-        data: {'errorType': e.runtimeType.toString()},
+        data: errorDiagnostics,
       );
+      _updateSsoDiagnostics(errorDiagnostics);
       return false;
     }
   }
@@ -960,11 +935,19 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
         cookies: cookies,
         sessionToken: sessionValue,
         expectedServerConfig: _ssoServerConfig,
+        onValidationDiagnostics: _updateSsoDiagnostics,
       );
 
       if (!mounted) return;
 
       if (!success) {
+        _updateSsoDiagnostics(
+          ssoSessionValidationDiagnostics(
+            cookies: cookies,
+            sessionToken: sessionValue,
+            captureStage: 'commit-failed',
+          ),
+        );
         setState(() {
           _error = ssoFailedMessage;
           _isLoading = false;
@@ -980,6 +963,14 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
         data: {'errorType': e.runtimeType.toString()},
       );
       if (!mounted) return;
+      final failureDiagnostics = ssoSessionValidationDiagnostics(
+        cookies: cookies,
+        sessionToken: sessionValue,
+        captureStage: 'validation-failed',
+        statusCode: e is DioException ? e.response?.statusCode : null,
+        errorType: e.runtimeType.toString(),
+      );
+      _updateSsoDiagnostics(failureDiagnostics);
       setState(() {
         _error = e.toString();
         _isLoading = false;
@@ -1222,48 +1213,116 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
     );
   }
 
+  void _updateSsoDiagnostics(Map<String, Object?> diagnostics) {
+    if (!mounted) return;
+    setState(() {
+      _ssoDiagnostics = diagnostics;
+    });
+  }
+
+  Future<void> _copySsoDiagnostics(String diagnosticsText) async {
+    await Clipboard.setData(ClipboardData(text: diagnosticsText));
+  }
+
+  /// Compact, redacted diagnostic block shown below the SSO error message.
+  ///
+  /// The app has no log export, so the facts needed to tell "cookie missing",
+  /// "Cookie header lost" and "server refused the token" apart must be visible
+  /// on the device. Content comes exclusively from
+  /// [ssoSessionValidationDiagnostics] and never contains a token value.
+  Widget _buildSsoDiagnosticsCard(AppLocalizations l10n) {
+    final diagnostics = _ssoDiagnostics;
+    if (diagnostics == null || diagnostics.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final text = formatSsoSessionDiagnostics(diagnostics);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(Spacing.md),
+      decoration: BoxDecoration(
+        color: context.conduitTheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(Spacing.sm),
+        border: Border.all(color: context.conduitTheme.cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'SSO ${l10n.pushDiagnosticsTitle}',
+            style: context.conduitTheme.bodySmall?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: Spacing.xs),
+          SelectableText(
+            text,
+            style: context.conduitTheme.caption?.copyWith(
+              fontFamily: AppTypography.monospaceFontFamily,
+            ),
+          ),
+          const SizedBox(height: Spacing.sm),
+          ConduitButton(
+            text: '${l10n.copy} ${l10n.pushDiagnosticsTitle}',
+            icon: Platform.isIOS
+                ? CupertinoIcons.doc_on_doc
+                : Icons.copy,
+            onPressed: () => _copySsoDiagnostics(text),
+            isSecondary: true,
+            isCompact: true,
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildErrorState(AppLocalizations l10n) {
     return Padding(
       padding: const EdgeInsets.all(Spacing.pagePadding),
       child: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              Platform.isIOS
-                  ? CupertinoIcons.exclamationmark_circle
-                  : Icons.error_outline,
-              size: IconSize.xxl,
-              color: context.conduitTheme.error,
-            ),
-            const SizedBox(height: Spacing.lg),
-            Text(
-              l10n.ssoAuthFailed,
-              style: context.conduitTheme.headingMedium,
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: Spacing.sm),
-            Text(
-              _error ?? '',
-              style: context.conduitTheme.bodyMedium?.copyWith(
-                color: context.conduitTheme.textSecondary,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                Platform.isIOS
+                    ? CupertinoIcons.exclamationmark_circle
+                    : Icons.error_outline,
+                size: IconSize.xxl,
+                color: context.conduitTheme.error,
               ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: Spacing.xl),
-            ConduitButton(
-              text: l10n.retry,
-              icon: Platform.isIOS ? CupertinoIcons.refresh : Icons.refresh,
-              onPressed: _refresh,
-            ),
-            const SizedBox(height: Spacing.md),
-            ConduitButton(
-              text: l10n.back,
-              icon: Platform.isIOS ? CupertinoIcons.back : Icons.arrow_back,
-              onPressed: () => context.pop(),
-              isSecondary: true,
-            ),
-          ],
+              const SizedBox(height: Spacing.lg),
+              Text(
+                l10n.ssoAuthFailed,
+                style: context.conduitTheme.headingMedium,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: Spacing.sm),
+              Text(
+                _error ?? '',
+                style: context.conduitTheme.bodyMedium?.copyWith(
+                  color: context.conduitTheme.textSecondary,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              if (_ssoDiagnostics != null && _ssoDiagnostics!.isNotEmpty) ...[
+                const SizedBox(height: Spacing.lg),
+                _buildSsoDiagnosticsCard(l10n),
+              ],
+              const SizedBox(height: Spacing.xl),
+              ConduitButton(
+                text: l10n.retry,
+                icon: Platform.isIOS ? CupertinoIcons.refresh : Icons.refresh,
+                onPressed: _refresh,
+              ),
+              const SizedBox(height: Spacing.md),
+              ConduitButton(
+                text: l10n.back,
+                icon: Platform.isIOS ? CupertinoIcons.back : Icons.arrow_back,
+                onPressed: () => context.pop(),
+                isSecondary: true,
+              ),
+            ],
+          ),
         ),
       ),
     );
