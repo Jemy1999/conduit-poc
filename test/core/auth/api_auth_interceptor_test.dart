@@ -1029,6 +1029,140 @@ void main() {
       expect(combined, isNot(contains(pathSecret)));
       expect(combined, isNot(contains(querySecret)));
     });
+
+    group('same-origin Origin header', () {
+      test('write requests and streaming requests inject the server origin',
+          () async {
+        final interceptor = ApiAuthInterceptor(
+          serverUrl: 'https://openwebui.dev.aishangxue.site:60443/openwebui',
+          authToken: 'server-token',
+        );
+        const expectedOrigin = 'https://openwebui.dev.aishangxue.site:60443';
+
+        for (final method in ['POST', 'PUT', 'PATCH', 'DELETE', 'GET']) {
+          final handler = _TestRequestInterceptorHandler();
+          interceptor.onRequest(
+            RequestOptions(
+              method: method,
+              baseUrl: 'https://openwebui.dev.aishangxue.site:60443',
+              path: '/api/chat/completions',
+              headers: {'Accept': 'text/event-stream'},
+            ),
+            handler,
+          );
+          final forwarded = await handler.forwardedRequest;
+          expect(forwarded?.headers['Origin'], expectedOrigin, reason: method);
+          expect(
+            (forwarded?.headers['Origin'] as String).endsWith('/'),
+            isFalse,
+            reason: method,
+          );
+        }
+      });
+
+      test('relative requests inherit the configured server origin', () async {
+        final interceptor = ApiAuthInterceptor(
+          serverUrl: _serverUrl,
+          authToken: 'server-token',
+        );
+        final handler = _TestRequestInterceptorHandler();
+        interceptor.onRequest(
+          RequestOptions(method: 'POST', path: '/api/chat/completions'),
+          handler,
+        );
+        final forwarded = await handler.forwardedRequest;
+
+        expect(forwarded?.headers['Origin'], 'https://host.example');
+      });
+
+      test('cross-origin requests never receive or leak the server origin',
+          () async {
+        final interceptor = ApiAuthInterceptor(
+          serverUrl: _serverUrl,
+          authToken: 'server-token',
+        );
+        final handler = _TestRequestInterceptorHandler();
+        interceptor.onRequest(
+          RequestOptions(
+            method: 'POST',
+            path: 'https://cdn.example/upload',
+            headers: {'Origin': 'https://host.example'},
+          ),
+          handler,
+        );
+        final forwarded = await handler.forwardedRequest;
+
+        expect(forwarded, isNotNull);
+        final originNames = forwarded!.headers.keys
+            .where((key) => key.toLowerCase() == 'origin')
+            .toList();
+        expect(originNames, isEmpty);
+        expect(forwarded.headers['Authorization'], isNull);
+      });
+
+      test(
+          'an explicit Origin in customHeaders or request headers is respected',
+          () async {
+        final customInterceptor = ApiAuthInterceptor(
+          serverUrl: _serverUrl,
+          authToken: 'server-token',
+          customHeaders: const {'Origin': 'https://custom.example'},
+        );
+        final customHandler = _TestRequestInterceptorHandler();
+        customInterceptor.onRequest(
+          RequestOptions(method: 'POST', path: '/api/chat/completions'),
+          customHandler,
+        );
+        expect(
+          (await customHandler.forwardedRequest)?.headers['Origin'],
+          'https://custom.example',
+        );
+
+        final requestInterceptor = ApiAuthInterceptor(
+          serverUrl: _serverUrl,
+          authToken: 'server-token',
+        );
+        final requestHandler = _TestRequestInterceptorHandler();
+        requestInterceptor.onRequest(
+          RequestOptions(
+            method: 'POST',
+            path: '/api/chat/completions',
+            headers: {'origin': 'https://caller.example'},
+          ),
+          requestHandler,
+        );
+        expect(
+          (await requestHandler.forwardedRequest)?.headers['origin'],
+          'https://caller.example',
+        );
+      });
+
+      test('redirect replay strips Origin before onRequest re-derives it',
+          () async {
+        final interceptor = ApiAuthInterceptor(
+          serverUrl: _serverUrl,
+          authToken: 'server-token',
+        );
+        final replay = RequestOptions(
+          method: 'GET',
+          path: 'https://host.example/api/models',
+          headers: {'Origin': 'https://cdn.example'},
+        );
+
+        interceptor.prepareRedirectReplay(replay);
+        expect(
+          replay.headers.keys.any((key) => key.toLowerCase() == 'origin'),
+          isFalse,
+        );
+
+        final handler = _TestRequestInterceptorHandler();
+        interceptor.onRequest(replay, handler);
+        expect(
+          (await handler.forwardedRequest)?.headers['Origin'],
+          'https://host.example',
+        );
+      });
+    });
   });
 }
 

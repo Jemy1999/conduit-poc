@@ -119,11 +119,12 @@ void main() {
 
   group('ServerVersionCompat.isSupported', () {
     test('the max supported version itself is supported', () {
-      check(ServerVersionCompat.isSupported('0.14.2')).isTrue();
+      check(ServerVersionCompat.isSupported('0.14.3')).isTrue();
     });
 
     test('older versions are supported', () {
       for (final v in [
+        '0.14.3',
         '0.14.2',
         '0.14.1',
         '0.14.0',
@@ -155,23 +156,23 @@ void main() {
     });
 
     test('newer patch / minor / major versions are unsupported', () {
-      for (final v in ['0.14.3', '0.15.0', '0.20.0', '1.0.0', '2.5.3']) {
+      for (final v in ['0.14.4', '0.15.0', '0.20.0', '1.0.0', '2.5.3']) {
         check(because: v, ServerVersionCompat.isSupported(v)).isFalse();
       }
     });
 
     test('tolerates a leading v prefix', () {
       check(ServerVersionCompat.isSupported('v0.14.0')).isTrue();
-      check(ServerVersionCompat.isSupported('v0.14.2')).isTrue();
-      check(ServerVersionCompat.isSupported('v0.14.3')).isFalse();
+      check(ServerVersionCompat.isSupported('v0.14.3')).isTrue();
+      check(ServerVersionCompat.isSupported('v0.14.4')).isFalse();
     });
 
     test('strips pre-release / build metadata before comparing', () {
       // A pre-release of the max version is treated as the max version.
-      check(ServerVersionCompat.isSupported('0.14.2-dev')).isTrue();
-      check(ServerVersionCompat.isSupported('0.14.2+build.7')).isTrue();
+      check(ServerVersionCompat.isSupported('0.14.3-dev')).isTrue();
+      check(ServerVersionCompat.isSupported('0.14.3+build.7')).isTrue();
       // Metadata on a newer core still gates.
-      check(ServerVersionCompat.isSupported('0.14.3-rc1')).isFalse();
+      check(ServerVersionCompat.isSupported('0.14.4-rc1')).isFalse();
     });
 
     test('partial versions are padded with zeros', () {
@@ -187,9 +188,9 @@ void main() {
     });
 
     test('isUnsupported is the inverse of isSupported', () {
-      check(ServerVersionCompat.isUnsupported('0.14.3')).isTrue();
+      check(ServerVersionCompat.isUnsupported('0.14.4')).isTrue();
+      check(ServerVersionCompat.isUnsupported('0.14.3')).isFalse();
       check(ServerVersionCompat.isUnsupported('0.14.2')).isFalse();
-      check(ServerVersionCompat.isUnsupported('0.14.0')).isFalse();
       check(ServerVersionCompat.isUnsupported(null)).isFalse();
     });
 

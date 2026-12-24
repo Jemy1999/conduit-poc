@@ -17,10 +17,10 @@ class ServerVersionCompat {
   /// Servers reporting a `/api/config` `version` strictly greater than this are
   /// shown a compatibility warning. Bump this (and re-verify against
   /// `openwebui-src/`) whenever a newer server release is validated.
-  static const String maxSupportedVersion = '0.14.2';
+  static const String maxSupportedVersion = '0.14.3';
 
   /// Parsed [maxSupportedVersion] components: `[major, minor, patch]`.
-  static const List<int> _maxSupported = [0, 14, 2];
+  static const List<int> _maxSupported = [0, 14, 3];
 
   /// The first Open WebUI release that authenticates SSO with an httpOnly
   /// session cookie (`features.auth_sessions=true`) instead of a JWT written

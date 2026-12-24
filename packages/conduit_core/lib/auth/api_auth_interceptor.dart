@@ -247,6 +247,40 @@ class ApiAuthInterceptor extends Interceptor {
     return isCredentialSafeRedirectTarget(_serverUri, requestUri);
   }
 
+  /// Browser-style origin (`scheme://host[:port]`) for a request already
+  /// accepted by [_targetsServerOrigin], or null when it cannot be derived.
+  ///
+  /// Relative requests inherit the configured server's origin; absolute
+  /// requests (including credential-safe HTTP->HTTPS upgrades) use their own
+  /// origin so `Origin` always matches the address the server sees.
+  String? _serverOriginForRequest(RequestOptions options) {
+    final Uri requestUri;
+    try {
+      requestUri = options.uri;
+    } on FormatException {
+      return null;
+    }
+    final target = requestUri.hasScheme && requestUri.hasAuthority
+        ? requestUri
+        : _serverUri;
+    final scheme = target.scheme.toLowerCase();
+    if ((scheme != 'http' && scheme != 'https') || target.host.isEmpty) {
+      return null;
+    }
+    return target.origin;
+  }
+
+  /// Strips an `Origin` header that would leak this server's address onto a
+  /// third-party target.
+  void _removeServerOriginLeak(RequestOptions options) {
+    final serverOrigin = _serverUri.origin;
+    options.headers.removeWhere(
+      (header, value) =>
+          header.toLowerCase() == 'origin' &&
+          value?.toString() == serverOrigin,
+    );
+  }
+
   void _removeServerCredentials(RequestOptions options) {
     options.headers.removeWhere(
       (header, _) => _isServerCredentialHeader(header),
@@ -260,12 +294,15 @@ class ApiAuthInterceptor extends Interceptor {
   }
 
   /// Refreshes adapter-mutated headers before a redirect re-enters Dio.
-  /// Server credentials and product identity are reapplied by [onRequest].
+  /// Server credentials, `Origin` and product identity are reapplied by
+  /// [onRequest] for the replay's actual target; dropping `Origin` here keeps
+  /// a previous target's origin from being carried across a redirect.
   void prepareRedirectReplay(RequestOptions options) {
     final headers = Map<String, dynamic>.of(options.headers)
       ..removeWhere(
         (name, _) =>
             _isServerCredentialHeader(name) ||
+            name.toLowerCase() == 'origin' ||
             ConduitUserAgent.isHeaderName(name),
       );
     options.headers = headers;
@@ -278,6 +315,7 @@ class ApiAuthInterceptor extends Interceptor {
       // Never forward credentials belonging to the selected Open WebUI server
       // to an absolute URL on another origin.
       _removeServerCredentials(options);
+      _removeServerOriginLeak(options);
       if (!options.headers.keys.any(ConduitUserAgent.isHeaderName)) {
         final runtimeDefault = ConduitUserAgent.runtimeDefaultValue;
         if (runtimeDefault != null) {
@@ -363,6 +401,17 @@ class ApiAuthInterceptor extends Interceptor {
         if (requestCookieSuppressed && lowerKey == 'cookie') return;
         options.headers[key] = value;
       });
+    }
+
+    // Open WebUI 0.14.3+ enforces a same-origin `Origin` on write requests
+    // (403 "Invalid request origin." without it). Inject the server's own
+    // origin for all methods targeting this origin — GET/SSE included, where
+    // it is harmless — while respecting an explicit `Origin` already supplied
+    // by the caller or `customHeaders`. Cross-origin requests never reach this
+    // block and never receive the server's origin.
+    if (!options.headers.keys.any((name) => name.toLowerCase() == 'origin')) {
+      final origin = _serverOriginForRequest(options);
+      if (origin != null) options.headers['Origin'] = origin;
     }
 
     // Add other common headers for API consistency
