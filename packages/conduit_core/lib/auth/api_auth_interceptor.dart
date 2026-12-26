@@ -549,7 +549,7 @@ class ApiAuthInterceptor extends Interceptor {
     if (!renewed || (client == null && replay == null)) {
       final code = err.response?.statusCode;
       if (code == 401 || code == 403) {
-        _reportAuthorizationError(err, _endpointPath(request.path), code);
+        _reportAuthorizationError(err, _endpointPath(request.path), code ?? 0);
       }
       handler.next(err);
       return;

@@ -4566,7 +4566,7 @@ ActiveChatStream attachUnifiedChunkedStreaming({
         scope: 'streaming/helper',
         error: error,
         stackTrace: stackTrace,
-        data: {'eventType': type?.toString()},
+        data: {'errorType': error.runtimeType.toString()},
       );
     }
   }
@@ -4614,7 +4614,7 @@ ActiveChatStream attachUnifiedChunkedStreaming({
         scope: 'streaming/helper',
         error: error,
         stackTrace: stackTrace,
-        data: {'eventType': type?.toString()},
+        data: {'errorType': error.runtimeType.toString()},
       );
     }
   }

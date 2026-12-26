@@ -215,7 +215,7 @@ bool ssoAutoFillPageMatches({
           uri.scheme.toLowerCase() != 'http')) {
     return false;
   }
-  return !webViewUrlHasTrustedServerOrigin(pageUrl: url, serverUrl: serverUrl);
+  return !webViewUrlHasTrustedServerOrigin(url, serverUrl);
 }
 
 /// The page identity used to keep one auto-submit per IdP login document.
