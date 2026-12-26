@@ -16,6 +16,8 @@ mixin _AuthApi on _ApiServiceBase {
   void setAuthCallbacks({
     void Function(AuthFailureKind kind)? onAuthTokenInvalid,
     Future<void> Function()? onTokenInvalidated,
+    Future<bool> Function()? onSessionRenewal,
+    Future<Response<dynamic>> Function(RequestOptions options)? onReplayRequest,
   }) {
     if (onAuthTokenInvalid != null) {
       this.onAuthTokenInvalid = onAuthTokenInvalid;
@@ -24,6 +26,12 @@ mixin _AuthApi on _ApiServiceBase {
     if (onTokenInvalidated != null) {
       this.onTokenInvalidated = onTokenInvalidated;
       _authInterceptor.onTokenInvalidated = onTokenInvalidated;
+    }
+    if (onSessionRenewal != null) {
+      _authInterceptor.onSessionRenewal = onSessionRenewal;
+    }
+    if (onReplayRequest != null) {
+      _authInterceptor.replayRequest = onReplayRequest;
     }
   }
 
@@ -58,6 +66,37 @@ mixin _AuthApi on _ApiServiceBase {
       options: _withAuthSnapshot(Options(), authSnapshot),
     );
   }
+
+  /// Renews an Open WebUI 0.14.3 browser session from its path-scoped refresh
+  /// cookie.
+  ///
+  /// The client must carry that cookie in its configured `Cookie` header; the
+  /// endpoint is public because the refresh cookie authenticates it, not the
+  /// (expired) bearer. The response's `Set-Cookie` headers carry the fresh
+  /// session cookie. Throws on a transport or HTTP failure.
+  Future<SsoBrowserSessionRefresh> refreshBrowserSession() async {
+    final response = await _dio.post<dynamic>(
+      ssoSessionRefreshPath,
+      options: Options(
+        sendTimeout: const Duration(seconds: 15),
+        receiveTimeout: const Duration(seconds: 15),
+        extra: const {'suppressAuthFailureNotification': true},
+      ),
+    );
+    final setCookies =
+        response.headers['set-cookie'] ?? const <String>[];
+    return SsoBrowserSessionRefresh(
+      cookies: ssoCookiesFromSetCookieHeaders(setCookies),
+    );
+  }
+
+  /// Re-issues a request a stale session refused, through this client.
+  ///
+  /// Used by the auth interceptor after a renewal committed: the request goes
+  /// through the normal interceptor chain again and picks up the current
+  /// session credentials.
+  Future<Response<dynamic>> replayRefusedRequest(RequestOptions options) =>
+      _dio.fetch<dynamic>(options);
 
   /// LDAP authentication - uses username instead of email.
   ///

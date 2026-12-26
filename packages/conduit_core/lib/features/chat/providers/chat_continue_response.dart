@@ -230,6 +230,22 @@ Future<void> continueOpenWebUiAnswer(
     sessionId: socketSessionId,
     messageId: messageId,
   );
+  bool earlySocketDispatchAttached = false;
+  Future<void> Function(ChatCompletionPostHandle)? registeredPostStartedHook;
+
+  // Releases the handler attached before the POST answered, so a retired or
+  // abandoned early transport never keeps consuming socket events.
+  void retireEarlySocketDispatch(String reason) {
+    if (!earlySocketDispatchAttached) return;
+    earlySocketDispatchAttached = false;
+    DebugLogger.log(
+      'early-socket-handler-retired',
+      scope: 'chat/completion',
+      data: {'assistantMessageId': messageId, 'reason': reason},
+    );
+    ref.read(chatMessagesProvider.notifier).cancelSocketSubscriptions();
+  }
+
   try {
     _admitPersonalToolServers(
       socketService,
@@ -238,6 +254,47 @@ Future<void> continueOpenWebUiAnswer(
       messageId: messageId,
       admitted: admittedToolServers,
     );
+
+    // Open WebUI 0.14.3 runs a socket-bound completion inside the POST and
+    // streams progress over the socket before its HTTP response arrives, so
+    // attach the socket handler as soon as the request is dispatched.
+    if (socketSessionId != null && serverCompletesOverSocketDuringPost(ref)) {
+      Future<void> onPostStarted(ChatCompletionPostHandle handle) async {
+        if (handle.messageId != messageId) return;
+        earlySocketDispatchAttached = await dispatchChatTransport(
+          ref: ref,
+          session: ChatCompletionSession.resumeSocket(
+            messageId: handle.messageId,
+            conversationId: handle.conversationId,
+          ),
+          assistantMessageId: messageId,
+          modelId: model.id,
+          modelItem: _buildLocalModelItem(model),
+          activeConversationId: owner.chatId,
+          api: api,
+          socketService: socketService,
+          workerManager: ref.read(workerManagerProvider),
+          webSearchEnabled: false,
+          imageGenerationEnabled: false,
+          isBackgroundFlow: true,
+          modelUsesReasoning: _modelUsesReasoning(model.id),
+          toolsEnabled:
+              toolIdsForApi.isNotEmpty ||
+              terminalIdForApi != null ||
+              (toolServers?.isNotEmpty ?? false),
+          isTemporary: false,
+          filterIds: selectedFilterIds.isNotEmpty ? selectedFilterIds : null,
+          isResume: true,
+          provisionalAbortHandle: true,
+          ownsActiveConversation: () =>
+              activeOpenWebUiChatIdForMutation(ref, owner) != null,
+          ownsPendingPlaceholder: ownsContinuation,
+          viaTether: viaTether,
+        );
+      }
+      registeredPostStartedHook = onPostStarted;
+      api.addChatCompletionPostStartedHook(onPostStarted);
+    }
     final ChatCompletionSession session;
     try {
       session = await api.sendMessageSession(
@@ -265,9 +322,11 @@ Future<void> continueOpenWebUiAnswer(
       );
     } on ChatCompletionStopped {
       // Stopped before it went out: the answer is as it was.
+      retireEarlySocketDispatch('stopped');
       putBack();
       return;
     } on Object {
+      retireEarlySocketDispatch('failed');
       putBack();
       rethrow;
     }
@@ -275,6 +334,7 @@ Future<void> continueOpenWebUiAnswer(
     final activeOwnerChatId = activeOpenWebUiChatIdForMutation(ref, owner);
     if (activeOwnerChatId == null) {
       // Another chat is shown now: the server's answer is read once it ends.
+      retireEarlySocketDispatch('owner-changed-after-submit');
       await _finishSubmittedOpenWebUiCompletionHeadlessly(
         ref,
         session: session,
@@ -288,6 +348,7 @@ Future<void> continueOpenWebUiAnswer(
     owner.chatId = activeOwnerChatId;
     if (!ownsContinuation()) {
       // Stopped, or the answer replaced, while the request went out.
+      retireEarlySocketDispatch('continuation-lost');
       await _abortQuietly(session);
       unawaited(
         _stopRequestTasksQuietly(
@@ -300,31 +361,46 @@ Future<void> continueOpenWebUiAnswer(
       return;
     }
 
-    final attached = await dispatchChatTransport(
-      ref: ref,
-      session: session,
-      assistantMessageId: messageId,
-      modelId: model.id,
-      modelItem: _buildLocalModelItem(model),
-      activeConversationId: owner.chatId,
-      api: api,
-      socketService: socketService,
-      workerManager: ref.read(workerManagerProvider),
-      webSearchEnabled: false,
-      imageGenerationEnabled: false,
-      isBackgroundFlow: true,
-      modelUsesReasoning: _modelUsesReasoning(model.id),
-      toolsEnabled:
-          toolIdsForApi.isNotEmpty ||
-          terminalIdForApi != null ||
-          (toolServers?.isNotEmpty ?? false),
-      isTemporary: false,
-      filterIds: selectedFilterIds.isNotEmpty ? selectedFilterIds : null,
-      ownsActiveConversation: () =>
-          activeOpenWebUiChatIdForMutation(ref, owner) != null,
-      ownsPendingPlaceholder: ownsContinuation,
-      viaTether: viaTether,
-    );
+    // Keep the early socket handler only for a socket-driven session (a
+    // task-socket reply or the JSON-null reply whose content came over the
+    // socket). Any other transport carries its content in the HTTP response,
+    // so retire the early handler and let dispatch attach the real one.
+    if (earlySocketDispatchAttached &&
+        session.transport != ChatCompletionTransport.taskSocket &&
+        !session.isJsonNullRecovery) {
+      retireEarlySocketDispatch('transport-${session.transport.name}');
+    }
+    final bool attached;
+    if (earlySocketDispatchAttached) {
+      configureRemoteTaskMonitoring(ref: ref, session: session);
+      attached = true;
+    } else {
+      attached = await dispatchChatTransport(
+        ref: ref,
+        session: session,
+        assistantMessageId: messageId,
+        modelId: model.id,
+        modelItem: _buildLocalModelItem(model),
+        activeConversationId: owner.chatId,
+        api: api,
+        socketService: socketService,
+        workerManager: ref.read(workerManagerProvider),
+        webSearchEnabled: false,
+        imageGenerationEnabled: false,
+        isBackgroundFlow: true,
+        modelUsesReasoning: _modelUsesReasoning(model.id),
+        toolsEnabled:
+            toolIdsForApi.isNotEmpty ||
+            terminalIdForApi != null ||
+            (toolServers?.isNotEmpty ?? false),
+        isTemporary: false,
+        filterIds: selectedFilterIds.isNotEmpty ? selectedFilterIds : null,
+        ownsActiveConversation: () =>
+            activeOpenWebUiChatIdForMutation(ref, owner) != null,
+        ownsPendingPlaceholder: ownsContinuation,
+        viaTether: viaTether,
+      );
+    }
     if (!attached) {
       if (activeOpenWebUiChatIdForMutation(ref, owner) != null &&
           !ownsContinuation()) {
@@ -348,8 +424,17 @@ Future<void> continueOpenWebUiAnswer(
         );
       }
     }
+  } catch (_) {
+    // Whatever left the continuation here must not leave the early handler
+    // subscribed.
+    retireEarlySocketDispatch('continue-failed');
+    rethrow;
   } finally {
     // Attached (its transport guards it now), finished, or put back.
+    final postStartedHook = registeredPostStartedHook;
+    if (postStartedHook != null) {
+      api.removeChatCompletionPostStartedHook(postStartedHook);
+    }
     notifier.releaseContinuation(messageId);
     socketService?.stopBuffering(
       bufferedChatId,

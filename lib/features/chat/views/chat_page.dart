@@ -1526,6 +1526,22 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     }
   }
 
+  /// Tells the user a send did not start instead of dropping it silently.
+  void _notifySendNotAdmitted(String reason) {
+    DebugLogger.log(
+      'send-not-admitted',
+      scope: 'chat/page',
+      data: {'reason': reason},
+    );
+    if (!mounted) return;
+    final message =
+        AppLocalizations.of(context)?.chatDataControlsResponseRunning ??
+        'A reply is still running. Stop it, then try again.';
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
   Future<({bool admitted, bool dispatched})> _sendMessageWithFiles(
     String text, {
     required MediaAttachmentOwnershipSnapshot? sentFiles,
@@ -1542,10 +1558,14 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       isSavingTemporary: _isSavingTemporary,
       isPreparingMessageSend: _messageSendAdmission.isHeld,
     )) {
+      _notifySendNotAdmitted('not-ready');
       return (admitted: false, dispatched: false);
     }
     final sendOwner = _messageSendAdmission.tryAcquire();
-    if (sendOwner == null) return (admitted: false, dispatched: false);
+    if (sendOwner == null) {
+      _notifySendNotAdmitted('admission-held');
+      return (admitted: false, dispatched: false);
+    }
     if (mounted) setState(() {});
     late final bool dispatched;
     try {

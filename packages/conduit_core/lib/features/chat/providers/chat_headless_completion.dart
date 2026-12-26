@@ -238,6 +238,20 @@ Future<void> runQueuedCompletion(
     messageId: assistantMessageId,
   );
 
+  bool earlySocketDispatchAttached = false;
+  Future<void> Function(ChatCompletionPostHandle)? registeredPostStartedHook;
+
+  void retireEarlySocketDispatch(String reason) {
+    if (!earlySocketDispatchAttached) return;
+    earlySocketDispatchAttached = false;
+    DebugLogger.log(
+      'early-socket-handler-retired',
+      scope: 'chat/completion',
+      data: {'reason': reason, 'assistantMessageId': assistantMessageId},
+    );
+    ref.read(chatMessagesProvider.notifier).cancelSocketSubscriptions();
+  }
+
   try {
     _admitPersonalToolServers(
       socketService,
@@ -246,6 +260,57 @@ Future<void> runQueuedCompletion(
       messageId: assistantMessageId,
       admitted: admittedToolServers,
     );
+
+    // Open WebUI 0.14.3 runs a socket-bound completion inside the POST and
+    // streams progress over the socket before the HTTP response arrives.
+    // Attach the streaming handler as soon as the POST is dispatched so the
+    // queued turn's progress shows live instead of at HTTP completion.
+    if (socketSessionId != null && serverCompletesOverSocketDuringPost(ref)) {
+      final earlyToolsEnabled =
+          toolIdsForApi.isNotEmpty ||
+          terminalId != null ||
+          (toolServers != null && toolServers.isNotEmpty) ||
+          enableImageGeneration ||
+          enableCodeInterpreter;
+      final earlyBackgroundFlow =
+          isBackgroundToolsFlowPre ||
+          enableWebSearch ||
+          enableImageGeneration ||
+          enableCodeInterpreter ||
+          bgTasks.isNotEmpty;
+      Future<void> onPostStarted(ChatCompletionPostHandle handle) async {
+        if (handle.messageId != assistantMessageId) return;
+        final attached = await dispatchChatTransport(
+          ref: ref,
+          session: ChatCompletionSession.resumeSocket(
+            messageId: handle.messageId,
+            conversationId: handle.conversationId,
+          ),
+          assistantMessageId: assistantMessageId,
+          modelId: effectiveModelId,
+          modelItem: modelItem,
+          activeConversationId: owner.chatId,
+          api: api,
+          socketService: socketService,
+          workerManager: ref.read(workerManagerProvider),
+          webSearchEnabled: enableWebSearch,
+          imageGenerationEnabled: enableImageGeneration,
+          isBackgroundFlow: earlyBackgroundFlow,
+          modelUsesReasoning: _modelUsesReasoning(effectiveModelId),
+          toolsEnabled: earlyToolsEnabled,
+          isTemporary: isTemporary,
+          filterIds: selectedFilterIds.isNotEmpty ? selectedFilterIds : null,
+          isResume: true,
+          provisionalAbortHandle: true,
+          ownsActiveConversation: () =>
+              activeOpenWebUiChatIdForMutation(ref, owner) != null,
+          viaTether: viaTether,
+        );
+        earlySocketDispatchAttached = attached;
+      }
+      registeredPostStartedHook = onPostStarted;
+      api.addChatCompletionPostStartedHook(onPostStarted);
+    }
     if (api.sendStopped(assistantMessageId)) {
       await settleStoppedOpenWebUiCompletion(
         ref,
@@ -287,6 +352,7 @@ Future<void> runQueuedCompletion(
         authSnapshot: owner.authSnapshot,
       );
     } on ChatCompletionStopped {
+      retireEarlySocketDispatch('stopped');
       await settleStoppedOpenWebUiCompletion(
         ref,
         api: api,
@@ -295,6 +361,7 @@ Future<void> runQueuedCompletion(
       );
       return;
     } on ChatCompletionHeld {
+      retireEarlySocketDispatch('held');
       await settleHeldOpenWebUiCompletion(
         ref,
         api: api,
@@ -304,6 +371,7 @@ Future<void> runQueuedCompletion(
       );
       return;
     } on ChatCompletionHttpException catch (refusal) {
+      retireEarlySocketDispatch('http-${refusal.statusCode}');
       if (refusal.mayPassLater) rethrow;
       await _settleRefusedOpenWebUiCompletion(
         ref,
@@ -313,6 +381,17 @@ Future<void> runQueuedCompletion(
         live: true,
       );
     }
+
+    // Keep the early socket handler only for a session whose content came
+    // over the socket (the JSON-null reply of a socket-bound POST, or a task
+    // receipt). Any other transport carries its content in the HTTP response,
+    // so retire the early handler and let dispatch attach the real one.
+    if (earlySocketDispatchAttached &&
+        session.transport != ChatCompletionTransport.taskSocket &&
+        !session.isJsonNullRecovery) {
+      retireEarlySocketDispatch('transport-${session.transport.name}');
+    }
+
     await _markAcceptedOpenWebUiCompletionOrAbort(
       ref,
       session: session,
@@ -327,6 +406,7 @@ Future<void> runQueuedCompletion(
     );
     final activeOwnerChatId = activeOpenWebUiChatIdForMutation(ref, owner);
     if (activeOwnerChatId == null) {
+      retireEarlySocketDispatch('owner-changed-after-submit');
       DebugLogger.log(
         'queued-completion-owner-changed-after-submit',
         scope: 'chat/completion',
@@ -356,32 +436,40 @@ Future<void> runQueuedCompletion(
         enableCodeInterpreter ||
         bgTasks.isNotEmpty;
 
-    final attached = await dispatchChatTransport(
-      ref: ref,
-      session: session,
-      assistantMessageId: assistantMessageId,
-      modelId: effectiveModelId,
-      modelItem: modelItem,
-      activeConversationId: owner.chatId,
-      api: api,
-      socketService: socketService,
-      workerManager: ref.read(workerManagerProvider),
-      webSearchEnabled: enableWebSearch,
-      imageGenerationEnabled: enableImageGeneration,
-      isBackgroundFlow: isBackgroundFlow,
-      modelUsesReasoning: modelUsesReasoning,
-      toolsEnabled:
-          toolIdsForApi.isNotEmpty ||
-          terminalId != null ||
-          (toolServers != null && toolServers.isNotEmpty) ||
-          enableImageGeneration ||
-          enableCodeInterpreter,
-      isTemporary: isTemporary,
-      filterIds: selectedFilterIds.isNotEmpty ? selectedFilterIds : null,
-      ownsActiveConversation: () =>
-          activeOpenWebUiChatIdForMutation(ref, owner) != null,
-      viaTether: viaTether,
-    );
+    final bool attached;
+    if (earlySocketDispatchAttached) {
+      // The handler is already attached and consuming live events; only record
+      // any task id the HTTP body brought.
+      configureRemoteTaskMonitoring(ref: ref, session: session);
+      attached = true;
+    } else {
+      attached = await dispatchChatTransport(
+        ref: ref,
+        session: session,
+        assistantMessageId: assistantMessageId,
+        modelId: effectiveModelId,
+        modelItem: modelItem,
+        activeConversationId: owner.chatId,
+        api: api,
+        socketService: socketService,
+        workerManager: ref.read(workerManagerProvider),
+        webSearchEnabled: enableWebSearch,
+        imageGenerationEnabled: enableImageGeneration,
+        isBackgroundFlow: isBackgroundFlow,
+        modelUsesReasoning: modelUsesReasoning,
+        toolsEnabled:
+            toolIdsForApi.isNotEmpty ||
+            terminalId != null ||
+            (toolServers != null && toolServers.isNotEmpty) ||
+            enableImageGeneration ||
+            enableCodeInterpreter,
+        isTemporary: isTemporary,
+        filterIds: selectedFilterIds.isNotEmpty ? selectedFilterIds : null,
+        ownsActiveConversation: () =>
+            activeOpenWebUiChatIdForMutation(ref, owner) != null,
+        viaTether: viaTether,
+      );
+    }
     if (!attached) {
       await _finishSubmittedOpenWebUiCompletionHeadlessly(
         ref,
@@ -392,7 +480,14 @@ Future<void> runQueuedCompletion(
         viaTether: viaTether,
       );
     }
+  } catch (_) {
+    retireEarlySocketDispatch('queued-failed');
+    rethrow;
   } finally {
+    final postStartedHook = registeredPostStartedHook;
+    if (postStartedHook != null) {
+      api.removeChatCompletionPostStartedHook(postStartedHook);
+    }
     socketService?.stopBuffering(
       bufferedChatId,
       sessionId: socketSessionId,

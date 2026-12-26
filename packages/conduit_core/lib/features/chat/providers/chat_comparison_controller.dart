@@ -973,6 +973,21 @@ Future<void> runComparisonCompletion(
     );
   }
 
+  bool earlySocketDispatchAttached = false;
+  Future<void> Function(ChatCompletionPostHandle)? registeredPostStartedHook;
+
+  void retireEarlySocketDispatch(String reason) {
+    if (!earlySocketDispatchAttached) return;
+    earlySocketDispatchAttached = false;
+    DebugLogger.log(
+      'early-socket-handler-retired',
+      scope: 'chat/comparison',
+      data: {'reason': reason, 'chatId': owner.chatId},
+    );
+    (ref.read(chatMessagesProvider.notifier) as ChatMessagesNotifier)
+        .releaseAllSlotTransports();
+  }
+
   try {
     for (final id in slotIds) {
       _admitPersonalToolServers(
@@ -982,6 +997,72 @@ Future<void> runComparisonCompletion(
         messageId: id,
         admitted: admittedToolServers,
       );
+    }
+
+    // Open WebUI 0.14.3 runs a socket-bound completion inside the POST and
+    // streams every answer over the socket before the HTTP headers arrive.
+    // Attach a handler per answer as soon as the POST is dispatched so the
+    // buffered replay is consumed live instead of at HTTP completion.
+    if (socketSessionId != null && serverCompletesOverSocketDuringPost(ref)) {
+      final earlyBackgroundFlow = isBackgroundFlow;
+      final earlyToolsEnabled =
+          toolIdsForApi.isNotEmpty ||
+          terminalId != null ||
+          (toolServers != null && toolServers.isNotEmpty) ||
+          enableImageGeneration ||
+          enableCodeInterpreter;
+      Future<void> onPostStarted(ChatCompletionPostHandle handle) async {
+        if (handle.messageId != primary.assistantMessageId) return;
+        final attachedSlots = <String>[];
+        for (final slot in slots) {
+          final attached = await dispatchChatTransport(
+            ref: ref,
+            session: ChatCompletionSession.resumeSocket(
+              messageId: slot.assistantMessageId,
+              conversationId: handle.conversationId,
+            ),
+            assistantMessageId: slot.assistantMessageId,
+            modelId: slot.model,
+            modelItem: modelItemFor(slot.model),
+            activeConversationId: owner.chatId,
+            api: api,
+            socketService: socketService,
+            workerManager: ref.read(workerManagerProvider),
+            webSearchEnabled: enableWebSearch,
+            imageGenerationEnabled: enableImageGeneration,
+            isBackgroundFlow: earlyBackgroundFlow,
+            modelUsesReasoning: _modelUsesReasoning(slot.model),
+            toolsEnabled: earlyToolsEnabled,
+            isTemporary: false,
+            filterIds: filterIds.isNotEmpty ? filterIds : null,
+            isResume: true,
+            provisionalAbortHandle: true,
+            ownsActiveConversation: () =>
+                activeOpenWebUiChatIdForMutation(ref, owner) != null,
+            slotMessageId: slot.assistantMessageId,
+            slotSiblingIds: [
+              for (final id in slotIds)
+                if (id != slot.assistantMessageId) id,
+            ],
+            viaTether: viaTether.contains(slot.assistantMessageId),
+          );
+          if (attached) attachedSlots.add(slot.assistantMessageId);
+        }
+        if (attachedSlots.length == slots.length) {
+          earlySocketDispatchAttached = true;
+          return;
+        }
+        // A comparison streams every answer or none: release a partial set so
+        // no answer keeps a handler this turn does not own.
+        final notifier =
+            ref.read(chatMessagesProvider.notifier) as ChatMessagesNotifier;
+        for (final id in attachedSlots) {
+          notifier.releaseSlotTransport(id);
+        }
+        earlySocketDispatchAttached = false;
+      }
+      registeredPostStartedHook = onPostStarted;
+      api.addChatCompletionPostStartedHook(onPostStarted);
     }
     final ChatCompletionSession session;
     try {
@@ -1014,6 +1095,7 @@ Future<void> runComparisonCompletion(
         authSnapshot: owner.authSnapshot,
       );
     } on ChatCompletionStopped {
+      retireEarlySocketDispatch('stopped');
       await settleStoppedOpenWebUiCompletion(
         ref,
         api: api,
@@ -1022,6 +1104,7 @@ Future<void> runComparisonCompletion(
       );
       return;
     } on ChatCompletionHeld {
+      retireEarlySocketDispatch('held');
       await settleHeldOpenWebUiCompletion(
         ref,
         api: api,
@@ -1034,6 +1117,7 @@ Future<void> runComparisonCompletion(
       // As for one answer: a status a later attempt may pass goes back to the
       // outbox; any other refusal, a failed relay to a device's included,
       // settles every answer, since sending it again could run it twice.
+      retireEarlySocketDispatch('http-${refusal.statusCode}');
       if (refusal.mayPassLater) rethrow;
       await _refuseComparison(
         ref,
@@ -1048,6 +1132,16 @@ Future<void> runComparisonCompletion(
         message: refusal.toString(),
       );
     }
+
+    // Keep the early socket handlers only for the JSON-null reply whose
+    // answers the server streamed over the socket while the POST was still
+    // open. A task receipt or an HTTP stream carries its own binding, so the
+    // early handlers are retired and the dispatch below attaches the real
+    // transports.
+    if (earlySocketDispatchAttached && !session.isJsonNullRecovery) {
+      retireEarlySocketDispatch('transport-${session.transport.name}');
+    }
+
     final completed = await _markComparisonAcceptedOrAbort(
       ref,
       session: session,
@@ -1068,12 +1162,14 @@ Future<void> runComparisonCompletion(
     // left to bind or explain, whatever its task.
     final isTaskSession =
         session.transport == ChatCompletionTransport.taskSocket;
+    final socketStreamsAttached = earlySocketDispatchAttached;
     final taskBySlot = isTaskSession
         ? comparisonTaskIdsBySlot(group, session.taskIds)
         : const <String, String>{};
     final unbound = <String, String>{
       for (final slot in slots)
-        if (!completed.contains(slot.assistantMessageId) &&
+        if (!socketStreamsAttached &&
+            !completed.contains(slot.assistantMessageId) &&
             (isTaskSession
                 ? !taskBySlot.containsKey(slot.assistantMessageId)
                 : slot != primary))
@@ -1096,7 +1192,7 @@ Future<void> runComparisonCompletion(
           slot,
     ];
 
-    if (!isTaskSession) {
+    if (!isTaskSession && !socketStreamsAttached) {
       // One accepted synchronous response belongs to the primary answer; keep
       // it through the ordinary single-answer path rather than discarding it.
       await _finishComparisonSlotsHeadlessly(
@@ -1114,6 +1210,7 @@ Future<void> runComparisonCompletion(
         ? activeOpenWebUiChatIdForMutation(ref, owner)
         : null;
     if (!live || activeOwnerChatId == null) {
+      retireEarlySocketDispatch('owner-changed-after-submit');
       await _finishComparisonSlotsHeadlessly(
         ref,
         session: session,
@@ -1125,6 +1222,13 @@ Future<void> runComparisonCompletion(
       return;
     }
     owner.chatId = activeOwnerChatId;
+
+    if (socketStreamsAttached) {
+      // Every answer already streams from the handler attached when the POST
+      // was dispatched, so there is no task id to bind and no second handler
+      // to register.
+      return;
+    }
 
     final detached = <String>[];
     for (final slot in bound) {
@@ -1177,7 +1281,14 @@ Future<void> runComparisonCompletion(
         recoveryDelay: recoveryDelay,
       );
     }
+  } catch (_) {
+    retireEarlySocketDispatch('comparison-failed');
+    rethrow;
   } finally {
+    final postStartedHook = registeredPostStartedHook;
+    if (postStartedHook != null) {
+      api.removeChatCompletionPostStartedHook(postStartedHook);
+    }
     for (final id in slotIds) {
       socketService?.stopBuffering(
         bufferedChatId,

@@ -22,15 +22,17 @@ import 'package:conduit_core/services/worker_manager.dart';
 import 'package:conduit_core/auth/api_auth_interceptor.dart'
     show AuthFailureKind;
 import 'package:conduit_core/auth/proxy_session.dart'
-    show mergeCapturedProxyCookiesIntoHeaders;
+    show cookiesFromHeaders, mergeCapturedProxyCookiesIntoHeaders;
 import 'package:conduit_core/auth/auth_types.dart';
 import 'package:conduit_core/auth/browser_sign_in/browser_sign_in_failure.dart';
 import 'package:conduit_core/auth/browser_sign_in/browser_sign_in_service.dart';
 import 'package:conduit_core/auth/token_validator.dart';
 import 'package:conduit_core/auth/openwebui_two_step.dart';
 import 'package:conduit_core/auth/sign_in_failure.dart';
+import 'package:conduit_core/auth/sso_browser_session_refresh.dart'
+    show SsoBrowserSessionRefresh;
 import 'package:conduit_core/auth/sso_session_diagnostics.dart'
-    show ssoSessionValidationDiagnostics;
+    show ssoRefreshCookieValue, ssoSessionValidationDiagnostics;
 import 'package:conduit_core/models/browser_sign_in_config.dart';
 import 'package:conduit_core/models/browser_sign_in_session.dart';
 
@@ -418,6 +420,10 @@ class AuthStateManager extends _$AuthStateManager {
   /// Set when the server refuses the token an early renewal is renewing:
   /// should that renewal not replace it, the refusal is answered after.
   bool _renewingTokenRefused = false;
+
+  /// The in-flight silent renewal from the SSO refresh cookie, so a burst of
+  /// refused requests asks once.
+  Future<bool>? _renewingSsoSessionRefresh;
   int _authAttemptRevision = 0;
   int _authAttemptSafetyEpoch = 0;
   int _sessionSafetyEpoch = 0;
@@ -941,6 +947,14 @@ class AuthStateManager extends _$AuthStateManager {
     final attemptRevision = _beginAuthAttempt();
     await _initialize(attemptRevision: attemptRevision);
     _sweepOrphanBrowserSessionsOnce();
+    // A restored session is a short-lived Open WebUI token. Renew it from the
+    // captured refresh cookie right away so an app resumed after days away
+    // starts signed in, before its first request can be refused. Deferred to a
+    // microtask: the renewal reads providers and builds a client, which must
+    // not happen while this provider is still building.
+    if (_current.isAuthenticated) {
+      unawaited(Future<void>.microtask(renewSsoSessionFromRefreshCookie));
+    }
     return _current;
   }
 
@@ -4768,6 +4782,137 @@ class AuthStateManager extends _$AuthStateManager {
     DebugLogger.auth('Retry counter reset for manual retry');
   }
 
+  /// Renews the active account's Open WebUI session from its path-scoped
+  /// refresh cookie, without a browser or password prompt.
+  ///
+  /// Returns true once a fresh session committed. Concurrent callers share one
+  /// renewal. A server or account without a captured refresh cookie returns
+  /// false without touching state, so callers fall back to their previous
+  /// recovery path.
+  Future<bool> renewSsoSessionFromRefreshCookie() {
+    final inFlight = _renewingSsoSessionRefresh;
+    if (inFlight != null) return inFlight;
+    final future = _renewSsoSessionFromRefreshCookie();
+    _renewingSsoSessionRefresh = future;
+    return future.whenComplete(() {
+      if (identical(_renewingSsoSessionRefresh, future)) {
+        _renewingSsoSessionRefresh = null;
+      }
+    });
+  }
+
+  Future<bool> _renewSsoSessionFromRefreshCookie() async {
+    try {
+      final current = _current;
+      final expectedToken = current.token;
+      if (!current.isAuthenticated ||
+          expectedToken == null ||
+          expectedToken.isEmpty) {
+        return false;
+      }
+      final api = ref.read(apiServiceProvider);
+      final baseConfig = api?.serverConfig;
+      if (api == null || baseConfig == null) return false;
+      final captured = cookiesFromHeaders(baseConfig.customHeaders);
+      if (ssoRefreshCookieValue(captured) == null) return false;
+      final startRevision = _authAttemptRevision;
+
+      final refreshClient = ApiService(
+        serverConfig: baseConfig,
+        workerManager: ref.read(workerManagerProvider),
+        authToken: null,
+      );
+      final SsoBrowserSessionRefresh refresh;
+      try {
+        refresh = await refreshClient.refreshBrowserSession();
+      } finally {
+        refreshClient.dispose();
+      }
+      final refreshedToken = refresh.token;
+      if (refreshedToken == null ||
+          TokenValidator.isApiKey(refreshedToken) ||
+          !_isValidTokenFormat(refreshedToken)) {
+        return false;
+      }
+      if (_recentlyRevokedTokens.contains(refreshedToken)) return false;
+      if (_authAttemptRevision != startRevision) return false;
+      if (_current.token != expectedToken) return false;
+
+      final updatedConfig = baseConfig.copyWith(
+        customHeaders: mergeCapturedProxyCookiesIntoHeaders(
+          headers: baseConfig.customHeaders,
+          capturedCookies: refresh.cookies,
+        ),
+      );
+      final validationClient = ApiService(
+        serverConfig: updatedConfig,
+        workerManager: ref.read(workerManagerProvider),
+        authToken: refreshedToken,
+      );
+      final User user;
+      try {
+        user = await validationClient.getCurrentUser(
+          suppressAuthFailureNotification: true,
+        );
+      } finally {
+        validationClient.dispose();
+      }
+      final keptUser = _current.user;
+      if (keptUser != null && user.id != keptUser.id) {
+        DebugLogger.warning(
+          'sso-refresh-cookie-wrong-user',
+          scope: 'auth/sso',
+        );
+        return false;
+      }
+      // Keep the live client's shared header map and bearer in step for
+      // requests already in flight, then commit the renewed session. A commit
+      // that does not take must not leave that client holding credentials the
+      // published session does not have.
+      final refreshedHeaders = updatedConfig.customHeaders;
+      final previousHeaders = Map<String, String>.from(baseConfig.customHeaders);
+      baseConfig.customHeaders
+        ..clear()
+        ..addAll(refreshedHeaders);
+      api.updateAuthToken(refreshedToken);
+      var committed = false;
+      try {
+        committed = await commitPrevalidatedProxySession(
+          serverConfig: updatedConfig,
+          token: refreshedToken,
+          user: user,
+        );
+      } finally {
+        if (!committed) {
+          baseConfig.customHeaders
+            ..clear()
+            ..addAll(previousHeaders);
+          api.updateAuthToken(expectedToken);
+        }
+      }
+      if (!committed) return false;
+      // Rebuild the API client with the renewed session so a replayed request
+      // runs through the client that now owns it.
+      try {
+        await ref.read(activeServerProvider.future);
+        ref.read(apiServiceProvider);
+      } catch (error) {
+        DebugLogger.warning(
+          'sso-refresh-client-refresh-failed: $error',
+          scope: 'auth/sso',
+        );
+      }
+      DebugLogger.auth('sso-refresh-cookie-renewed', scope: 'auth/sso');
+      return true;
+    } catch (error, stackTrace) {
+      DebugLogger.warning(
+        'sso-refresh-cookie-failed: $error',
+        scope: 'auth/sso',
+      );
+      return false;
+    }
+  }
+
   /// Handle auth issues (called by API service)
   /// This shows connection issue page instead of logging out
   ///
@@ -4782,7 +4927,14 @@ class AuthStateManager extends _$AuthStateManager {
         current.isAuthenticated &&
         token != null &&
         token.isNotEmpty) {
-      unawaited(_renewBrowserSessionInBackground(token, rejected: true));
+      unawaited(() async {
+        // Prefer the fully silent refresh-cookie renewal. It needs no browser
+        // and no password, so an expired 15-minute session never shows the
+        // connection issue page while its refresh cookie is still valid.
+        final renewed = await renewSsoSessionFromRefreshCookie();
+        if (renewed) return;
+        await _renewBrowserSessionInBackground(token, rejected: true);
+      }());
       return;
     }
     _publishAuthIssue();

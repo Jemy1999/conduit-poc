@@ -9,6 +9,19 @@ import 'package:meta/meta.dart';
 @visibleForTesting
 const String ssoSessionCookieName = 'token';
 
+/// The path-scoped cookie Open WebUI 0.14.3 reads to renew a browser session.
+///
+/// It is only sent to [ssoSessionRefreshPath] so a root-path read cannot see
+/// it, and it is never a bearer credential itself: the refresh endpoint
+/// trades it for a fresh short-lived `token` cookie.
+@visibleForTesting
+const String ssoRefreshCookieName = 'refresh_token';
+
+/// The Open WebUI 0.14.3 endpoint that renews a browser session from its
+/// path-scoped refresh cookie.
+@visibleForTesting
+const String ssoSessionRefreshPath = '/api/v1/auths/sessions/refresh/browser';
+
 /// Legacy 0.14.1 cookie name, kept only to filter stale entries out of
 /// captured cookies.
 ///
@@ -46,6 +59,42 @@ String? ssoAcceptedCookieName(Map<String, String> cookies) {
 String? ssoSessionCookieValue(Map<String, String> cookies) {
   final name = ssoAcceptedCookieName(cookies);
   return name == null ? null : cookies[name]!.trim();
+}
+
+/// Returns the value of the path-scoped refresh cookie in [cookies], or null.
+///
+/// Matching is case-insensitive and the value must be non-empty. Kept pure so
+/// cookie reading and renewal can be unit tested without a WebView.
+@visibleForTesting
+String? ssoRefreshCookieValue(Map<String, String> cookies) {
+  for (final entry in cookies.entries) {
+    if (entry.key.toLowerCase() == ssoRefreshCookieName &&
+        entry.value.trim().isNotEmpty) {
+      return entry.value.trim();
+    }
+  }
+  return null;
+}
+
+/// Merges the refresh-path cookie read into the root-path cookie map.
+///
+/// Root-path reads cannot see cookies the refresh endpoint is scoped to. Only
+/// names the refresh read supplies are added, so a fresh root `token` is never
+/// replaced by a stale one.
+@visibleForTesting
+Map<String, String> ssoCookiesWithRefreshPath(
+  Map<String, String> rootCookies,
+  Map<String, String> refreshPathCookies,
+) {
+  final merged = Map<String, String>.from(rootCookies);
+  final refresh = ssoRefreshCookieValue(refreshPathCookies);
+  if (refresh != null) {
+    merged.removeWhere(
+      (key, _) => key.toLowerCase() == ssoRefreshCookieName,
+    );
+    merged[ssoRefreshCookieName] = refresh;
+  }
+  return merged;
 }
 
 /// Drops legacy `owui-session` entries from captured cookies.

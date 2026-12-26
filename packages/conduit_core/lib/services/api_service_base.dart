@@ -225,6 +225,7 @@ abstract class _ApiServiceBase {
 
     // Add interceptors in order of priority:
     // 1. Auth interceptor (must be first to add auth headers)
+    _authInterceptor.dio = _dio;
     _dio.interceptors.add(_authInterceptor);
 
     // 2. Same-origin redirect recovery. Base options disable redirect
@@ -2206,6 +2207,7 @@ abstract class _ApiServiceBase {
       conversationId: conversationId,
       byteStream: const Stream<List<int>>.empty(),
       abort: abort,
+      isJsonNullRecovery: true,
     );
   }
 

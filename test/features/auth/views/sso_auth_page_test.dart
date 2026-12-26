@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:checks/checks.dart';
+import 'package:conduit/core/auth/sso_credentials_store.dart';
 import 'package:conduit/features/auth/views/sso_auth_page.dart';
+import 'package:conduit_core/ports/secure_key_value_store.dart';
 import 'package:dio/dio.dart';
 import 'package:conduit_core/models/backend_config.dart';
+import 'package:conduit_core/auth/sso_browser_session_refresh.dart';
 import 'package:conduit_core/models/server_config.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -132,40 +136,91 @@ void main() {
       check(resetInProgress).isFalse();
     });
 
-    test('reports a failed boundary when cookie clearing fails', () async {
-      final ready = await prepareFreshSsoWebViewSession(
-        clearCookies: () async => false,
-        clearWebsiteData: () async => true,
+    test('reports a failed boundary when logout cleanup fails', () async {
+      final ready = await prepareSsoWebViewSession(
+        ensurePendingLogoutDataCleared: () async => false,
       );
 
       check(ready).isFalse();
     });
 
-    test('reports a ready boundary after verified cookie clearing', () async {
-      final ready = await prepareFreshSsoWebViewSession(
-        clearCookies: () async => true,
-        clearWebsiteData: () async => true,
+    test('reports a ready boundary once pending logout cleanup passes',
+        () async {
+      var cleanupCalls = 0;
+      final ready = await prepareSsoWebViewSession(
+        ensurePendingLogoutDataCleared: () async {
+          cleanupCalls++;
+          return true;
+        },
       );
 
       check(ready).isTrue();
+      check(cleanupCalls).equals(1);
     });
 
-    test(
-      'reports a failed boundary when website-data clearing fails',
-      () async {
-        var websiteDataClearCalls = 0;
-        final ready = await prepareFreshSsoWebViewSession(
-          clearCookies: () async => true,
-          clearWebsiteData: () async {
-            websiteDataClearCalls++;
-            return false;
-          },
-        );
+    test('preserves identity provider cookies across SSO page entry',
+        () async {
+      // The old behavior wiped cookies on every entry, ending the identity
+      // provider session and forcing a fresh password sign-in. The session
+      // boundary now clears only through the pending-logout fence, which has
+      // nothing to do for a returning user.
+      final cookiesCleared = <String>[];
+      final ready = await prepareSsoWebViewSession(
+        ensurePendingLogoutDataCleared: () async {
+          cookiesCleared.add('pending-logout-check');
+          return true;
+        },
+      );
 
-        check(ready).isFalse();
-        check(websiteDataClearCalls).equals(1);
-      },
-    );
+      check(ready).isTrue();
+      check(cookiesCleared).deepEquals(['pending-logout-check']);
+    });
+  });
+
+  group('readSsoRefreshPathCookies', () {
+    test('reads the path-scoped refresh cookie from the refresh path',
+        () async {
+      final requested = <String>[];
+      final cookies = await readSsoRefreshPathCookies(
+        serverUrl: 'https://chat.example',
+        readCookies: (url) async {
+          requested.add(url);
+          if (url.endsWith('/api/v1/auths/sessions/refresh/browser')) {
+            return {'refresh_token': 'refresh-value'};
+          }
+          return {'token': 'session-jwt'};
+        },
+      );
+
+      check(cookies).deepEquals({'refresh_token': 'refresh-value'});
+      check(requested.first).equals(
+        'https://chat.example/api/v1/auths/sessions/refresh/browser',
+      );
+    });
+
+    test('falls back to the auths path and tolerates read failures',
+        () async {
+      final cookies = await readSsoRefreshPathCookies(
+        serverUrl: 'https://chat.example/',
+        readCookies: (url) async {
+          if (url.endsWith('/api/v1/auths/sessions/refresh/browser')) {
+            throw StateError('unreadable');
+          }
+          return {'refresh_token': 'fallback-value'};
+        },
+      );
+
+      check(cookies).deepEquals({'refresh_token': 'fallback-value'});
+    });
+
+    test('yields an empty map when no refresh cookie exists', () async {
+      final cookies = await readSsoRefreshPathCookies(
+        serverUrl: 'https://chat.example',
+        readCookies: (url) async => {'token': 'session-jwt'},
+      );
+
+      check(cookies).isEmpty();
+    });
   });
 
   group('isTrustedSsoTokenCaptureUrl', () {
@@ -265,6 +320,55 @@ void main() {
         'token',
       ]);
       check(filtered['token']).equals('jwt-abc-123');
+    });
+  });
+
+  group('ssoCookiesWithRefreshPath', () {
+    test('keeps the root session cookie and adds the refresh cookie', () {
+      final merged = ssoCookiesWithRefreshPath(
+        const {'token': 'jwt-abc-123'},
+        const {'refresh_token': 'refresh-1'},
+      );
+      check(merged).deepEquals({
+        'token': 'jwt-abc-123',
+        'refresh_token': 'refresh-1',
+      });
+    });
+
+    test('leaves the root cookies alone when no refresh cookie exists', () {
+      final merged = ssoCookiesWithRefreshPath(
+        const {'token': 'jwt-abc-123'},
+        const {'token': 'stale-path-token'},
+      );
+      check(merged).deepEquals({'token': 'jwt-abc-123'});
+    });
+  });
+
+  group('ssoCookiesFromSetCookieHeaders', () {
+    test('parses a single Set-Cookie header without its attributes', () {
+      final cookies = ssoCookiesFromSetCookieHeaders(const [
+        'token=new-jwt; Path=/; HttpOnly; Secure',
+      ]);
+      check(cookies).deepEquals({'token': 'new-jwt'});
+    });
+
+    test('parses several headers and keeps the refresh cookie', () {
+      final cookies = ssoCookiesFromSetCookieHeaders(const [
+        'token=new-jwt; Path=/; HttpOnly',
+        'refresh_token=refresh-2; Path=/api/v1/auths/sessions/refresh/browser; '
+            'HttpOnly',
+      ]);
+      check(cookies).deepEquals({
+        'token': 'new-jwt',
+        'refresh_token': 'refresh-2',
+      });
+    });
+
+    test('survives an Expires attribute containing a comma', () {
+      final cookies = ssoCookiesFromSetCookieHeaders(const [
+        'token=new-jwt; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/',
+      ]);
+      check(cookies).deepEquals({'token': 'new-jwt'});
     });
   });
 
@@ -699,6 +803,104 @@ void main() {
           expectedUrl: 'https://chat.example/auth',
         ),
       ).isFalse();
+    });
+  });
+
+  group('ssoAutoFillPageMatches', () {
+    test('matches the known i-school.net IdP hosts', () {
+      check(
+        ssoAutoFillPageMatches(
+          url: 'https://static.i-school.net/html/platformlogin/dist/index.html?redirect_uri=x#/Index',
+          serverUrl: 'https://chat.example',
+        ),
+      ).isTrue();
+      check(
+        ssoAutoFillPageMatches(
+          url: 'https://SSO.i-school.net/login',
+          serverUrl: 'https://chat.example',
+        ),
+      ).isTrue();
+    });
+
+    test('probes other external HTTPS pages but never the server origin', () {
+      check(
+        ssoAutoFillPageMatches(
+          url: 'https://idp.example.org/login',
+          serverUrl: 'https://chat.example',
+        ),
+      ).isTrue();
+      check(
+        ssoAutoFillPageMatches(
+          url: 'https://chat.example/auth',
+          serverUrl: 'https://chat.example',
+        ),
+      ).isFalse();
+      check(
+        ssoAutoFillPageMatches(
+          url: 'about:blank',
+          serverUrl: 'https://chat.example',
+        ),
+      ).isFalse();
+    });
+
+    test('page key ignores query and hash', () {
+      check(
+        ssoAutoFillPageKey(
+          'https://static.i-school.net/html/index.html?a=1#/Index',
+        ),
+      ).equals('https://static.i-school.net/html/index.html');
+      check(ssoAutoFillRetryDelaysMs.first).equals(400);
+      check(ssoAutoFillRetryDelaysMs.length).equals(4);
+    });
+  });
+
+  group('ssoAutoFillScriptForCredentials', () {
+    test('serializes quotes, backslashes and newlines as JS literals', () {
+      const email = 'a"b\\c\nd@example.com';
+      const password = 'p"a\\ss\nword';
+      final script = ssoAutoFillScriptForCredentials(
+        email: email,
+        password: password,
+      );
+
+      check(script).contains(jsonEncode(email));
+      check(script).contains(jsonEncode(password));
+      check(script).contains(
+        'input.r22[type="text"][placeholder="请输入账号"]',
+      );
+      check(script).contains(
+        'input.r22[type="password"][placeholder="请输入密码"]',
+      );
+      check(script).contains('label.r7 input[type="checkbox"]');
+      check(script).contains('div.r5');
+      check(script).contains('getOwnPropertyDescriptor');
+      check(script).contains("new Event('input', {bubbles: true})");
+      check(script).contains("new Event('change', {bubbles: true})");
+      check(script).contains('__conduitSsoAutofillSubmitted');
+      expect(script, isNot(contains('console.log')));
+    });
+  });
+
+  group('SsoCredentialsStore', () {
+    test('saves, loads and clears credentials by server key', () async {
+      final storage = InMemorySecureKeyValueStore();
+      final store = SsoCredentialsStore(storage);
+      final key = ssoCredentialsKeyFor('srv-1', 'https://chat.example');
+
+      check(await store.load(key)).isNull();
+      await store.save(
+        key,
+        const SsoCredentials(email: 'user@example.com', password: 'secret'),
+      );
+      final loaded = await store.load(key);
+      check(loaded?.email).equals('user@example.com');
+      check(loaded?.password).equals('secret');
+      check(loaded.toString()).equals(
+        'SsoCredentials(email: <redacted>, password: <redacted>)',
+      );
+
+      await store.clear(key);
+      check(await store.load(key)).isNull();
     });
   });
 }

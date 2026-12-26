@@ -90,12 +90,43 @@ mixin _ChatCompletionsApi on _ApiServiceBase {
   // Transport-aware sendMessageSession
   // -----------------------------------------------------------------------
 
-  /// Posts a chat completion request and classifies the server's response
-  /// into a typed [ChatCompletionSession].
+  /// Listeners told after a completion POST has been issued and before its
+  /// response is awaited. A listener registers its socket handler so events
+  /// from a synchronous server-side generation are consumed live instead of
+  /// sitting in the socket event buffer until a replay gap.
   ///
-  /// Inspects the actual HTTP response to determine the transport mode
-  /// (httpStream, taskSocket, or jsonCompletion).
-  Future<ChatCompletionSession> sendMessageSession({
+  /// One [ApiService] serves every chat, and several sends may overlap: each
+  /// listener must ignore a POST that is not its own answer (by
+  /// [ChatCompletionPostHandle.messageId]) and release itself when its send
+  /// ends ([removeChatCompletionPostStartedHook]).
+  final List<Future<void> Function(ChatCompletionPostHandle)>
+      _chatCompletionPostStartedHooks = [];
+
+  /// Registers [hook] to run once for every completion POST this service
+  /// issues while it stays registered.
+  void addChatCompletionPostStartedHook(
+    Future<void> Function(ChatCompletionPostHandle) hook,
+  ) {
+    _chatCompletionPostStartedHooks.add(hook);
+  }
+
+  /// Removes a listener [addChatCompletionPostStartedHook] added. Removing one
+  /// that is not registered does nothing.
+  void removeChatCompletionPostStartedHook(
+    Future<void> Function(ChatCompletionPostHandle) hook,
+  ) {
+    _chatCompletionPostStartedHooks.remove(hook);
+  }
+
+  /// Posts a chat completion request and returns a handle immediately, without
+  /// waiting for the HTTP response body.
+  ///
+  /// On Open WebUI 0.14.3 with a socket session the POST runs generation to
+  /// completion inside the request and pushes progress over the socket before
+  /// answering with JSON `null`. Callers that need live progress register
+  /// their socket handler first, then await [ChatCompletionPostHandle.classify]
+  /// to inspect the HTTP response.
+  Future<ChatCompletionPostHandle> postChatCompletion({
     required List<Map<String, dynamic>> messages,
     required String model,
     String? conversationId,
@@ -208,6 +239,7 @@ mixin _ChatCompletionsApi on _ApiServiceBase {
       );
     }
     CancelToken? activeCancelToken;
+    final cancelTokenCompleter = Completer<CancelToken>();
     Future<void> abort() async {
       stopped = true;
       final cancelToken = activeCancelToken;
@@ -329,6 +361,9 @@ mixin _ChatCompletionsApi on _ApiServiceBase {
 
       final cancelToken = CancelToken();
       activeCancelToken = cancelToken;
+      if (!cancelTokenCompleter.isCompleted) {
+        cancelTokenCompleter.complete(cancelToken);
+      }
 
       return _dio.post<ResponseBody>(
         '/api/chat/completions',
@@ -388,117 +423,229 @@ mixin _ChatCompletionsApi on _ApiServiceBase {
     if (metadataFormat == _ChatRequestMetadataFormat.legacyPreV09) {
       await ensureLegacyPendingTurnPersistedUnlessStopped();
     }
-    final firstResponse = await post(metadataFormat);
-    if (firstResponse == null) return readSavedReply();
-    var resp = firstResponse;
-    var status = resp.statusCode ?? 0;
+    // Start the POST now; callers can attach a socket handler before the
+    // headers (and the server-side generation behind them) arrive.
+    final responseFuture = post(metadataFormat);
 
-    // Surface structured errors before transport binding.
-    if (status < 200 || status >= 300) {
-      final error = await _decodeChatCompletionError(resp);
-      final shouldRetryWithLegacy =
-          metadataFormat == _ChatRequestMetadataFormat.modernV09 &&
-          _refusesRequestField(error, const ['user_message']);
-      // An older server has nothing stored to append to: the answer it
-      // would write in the older shape is a new one.
-      if (shouldRetryWithLegacy && continueAnswer) {
-        _chatRequestMetadataFormat = _ChatRequestMetadataFormat.legacyPreV09;
-        throw const ContinueAnswerUnsupported();
-      }
-      // A server whose version is not known yet may be one that passes these
-      // on to a provider that refuses them.
-      final shouldRetryWithoutClientModelFields =
-          !shouldRetryWithLegacy &&
-          includeClientModelFields &&
-          versionUnknown &&
-          _refusesRequestField(error, const ['model_item', 'tool_servers']);
+    Future<ChatCompletionSession> classify() async {
+      final firstResponse = await responseFuture;
+      if (firstResponse == null) return readSavedReply();
+      var resp = firstResponse;
+      var status = resp.statusCode ?? 0;
 
-      // A continued answer's saved copy is the answer as it was before, and
-      // finished: never a reply to recover. The refusal is the outcome.
-      if (continueAnswer && !shouldRetryWithoutClientModelFields) {
-        throw ChatCompletionHttpException(status, error, viaTether: viaTether);
-      }
-      if (!shouldRetryWithLegacy && !shouldRetryWithoutClientModelFields) {
-        return _recoverSavedReplyOrThrow(
-          status: status,
-          error: error,
-          messageId: messageId,
-          sessionId: sessionId,
-          conversationId: conversationId,
-          abort: abort,
-          viaTether: viaTether,
-          authSnapshot: sender,
-        );
-      }
-
-      if (shouldRetryWithLegacy) {
-        _traceApi(
-          'sendMessageSession: retrying with legacy pre-v0.9 chat metadata '
-          'after error: $error',
-        );
-        metadataFormat = _ChatRequestMetadataFormat.legacyPreV09;
-        _chatRequestMetadataFormat = metadataFormat;
-        await ensureLegacyPendingTurnPersistedUnlessStopped();
-      } else {
-        _traceApi(
-          'sendMessageSession: retrying without model_item and tool_servers '
-          'after error: $error',
-        );
-        includeClientModelFields = false;
-        _sendsClientModelFields = false;
-      }
-      final retryResponse = await post(metadataFormat);
-      if (retryResponse == null) return readSavedReply();
-      resp = retryResponse;
-      status = resp.statusCode ?? 0;
-
+      // Surface structured errors before transport binding.
       if (status < 200 || status >= 300) {
-        final retryError = await _decodeChatCompletionError(resp);
-        if (continueAnswer) {
+        final error = await _decodeChatCompletionError(resp);
+        final shouldRetryWithLegacy =
+            metadataFormat == _ChatRequestMetadataFormat.modernV09 &&
+            _refusesRequestField(error, const ['user_message']);
+        // An older server has nothing stored to append to: the answer it
+        // would write in the older shape is a new one.
+        if (shouldRetryWithLegacy && continueAnswer) {
+          _chatRequestMetadataFormat = _ChatRequestMetadataFormat.legacyPreV09;
+          throw const ContinueAnswerUnsupported();
+        }
+        // A server whose version is not known yet may be one that passes these
+        // on to a provider that refuses them.
+        final shouldRetryWithoutClientModelFields =
+            !shouldRetryWithLegacy &&
+            includeClientModelFields &&
+            versionUnknown &&
+            _refusesRequestField(error, const ['model_item', 'tool_servers']);
+
+        // A continued answer's saved copy is the answer as it was before, and
+        // finished: never a reply to recover. The refusal is the outcome.
+        if (continueAnswer && !shouldRetryWithoutClientModelFields) {
           throw ChatCompletionHttpException(
             status,
-            retryError,
+            error,
             viaTether: viaTether,
           );
         }
-        return _recoverSavedReplyOrThrow(
-          status: status,
-          error: retryError,
+        if (!shouldRetryWithLegacy && !shouldRetryWithoutClientModelFields) {
+          return _recoverSavedReplyOrThrow(
+            status: status,
+            error: error,
+            messageId: messageId,
+            sessionId: sessionId,
+            conversationId: conversationId,
+            abort: abort,
+            viaTether: viaTether,
+            authSnapshot: sender,
+          );
+        }
+
+        if (shouldRetryWithLegacy) {
+          _traceApi(
+            'sendMessageSession: retrying with legacy pre-v0.9 chat metadata '
+            'after error: $error',
+          );
+          metadataFormat = _ChatRequestMetadataFormat.legacyPreV09;
+          _chatRequestMetadataFormat = metadataFormat;
+          await ensureLegacyPendingTurnPersistedUnlessStopped();
+        } else {
+          _traceApi(
+            'sendMessageSession: retrying without model_item and tool_servers '
+            'after error: $error',
+          );
+          includeClientModelFields = false;
+          _sendsClientModelFields = false;
+        }
+        final retryResponse = await post(metadataFormat);
+        if (retryResponse == null) return readSavedReply();
+        resp = retryResponse;
+        status = resp.statusCode ?? 0;
+
+        if (status < 200 || status >= 300) {
+          final retryError = await _decodeChatCompletionError(resp);
+          if (continueAnswer) {
+            throw ChatCompletionHttpException(
+              status,
+              retryError,
+              viaTether: viaTether,
+            );
+          }
+          return _recoverSavedReplyOrThrow(
+            status: status,
+            error: retryError,
+            messageId: messageId,
+            sessionId: sessionId,
+            conversationId: conversationId,
+            abort: abort,
+            viaTether: viaTether,
+            authSnapshot: sender,
+          );
+        }
+      } else {
+        _chatRequestMetadataFormat ??= metadataFormat;
+      }
+
+      final ChatCompletionSession session;
+      try {
+        session = await classifyChatCompletionResponse(
+          resp,
           messageId: messageId,
           sessionId: sessionId,
           conversationId: conversationId,
           abort: abort,
-          viaTether: viaTether,
-          authSnapshot: sender,
         );
+      } on ChatCompletionHeld {
+        // Nothing streams, so no Stop is kept for its answers.
+        for (final id in answerIds) {
+          if (identical(_streamCancelActions[id], abort)) {
+            _streamCancelActions.remove(id);
+          }
+        }
+        rethrow;
       }
-    } else {
-      _chatRequestMetadataFormat ??= metadataFormat;
+      _traceApi(
+        'sendMessageSession: transport=${session.transport.name}, '
+        'taskId=${session.taskId}, messageId=${session.messageId}',
+      );
+      return session;
     }
 
-    final ChatCompletionSession session;
-    try {
-      session = await classifyChatCompletionResponse(
-        resp,
-        messageId: messageId,
-        sessionId: sessionId,
-        conversationId: conversationId,
-        abort: abort,
-      );
-    } on ChatCompletionHeld {
-      // Nothing streams, so no Stop is kept for its answers.
-      for (final id in answerIds) {
-        if (identical(_streamCancelActions[id], abort)) {
-          _streamCancelActions.remove(id);
-        }
-      }
-      rethrow;
-    }
-    _traceApi(
-      'sendMessageSession: transport=${session.transport.name}, '
-      'taskId=${session.taskId}, messageId=${session.messageId}',
+    return ChatCompletionPostHandle(
+      responseFuture: responseFuture,
+      cancelToken: cancelTokenCompleter.future,
+      messageId: messageId,
+      sessionId: sessionId,
+      conversationId: conversationId,
+      abort: abort,
+      classify: classify,
     );
-    return session;
+  }
+
+  /// Posts a chat completion request and classifies the server's response
+  /// into a typed [ChatCompletionSession].
+  ///
+  /// Inspects the actual HTTP response to determine the transport mode
+  /// (httpStream, taskSocket, or jsonCompletion). Existing signature and
+  /// behavior are preserved; every listener registered through
+  /// [addChatCompletionPostStartedHook] is given the chance to attach a socket
+  /// handler between dispatch and response classification.
+  Future<ChatCompletionSession> sendMessageSession({
+    required List<Map<String, dynamic>> messages,
+    required String model,
+    String? conversationId,
+    String? terminalId,
+    List<String>? toolIds,
+    List<String>? filterIds,
+    List<String>? skillIds,
+    bool enableWebSearch = false,
+    bool enableImageGeneration = false,
+    bool enableCodeInterpreter = false,
+    bool isVoiceMode = false,
+    Map<String, dynamic>? modelItem,
+    String? sessionIdOverride,
+    List<Map<String, dynamic>>? toolServers,
+    Map<String, dynamic>? backgroundTasks,
+    String? responseMessageId,
+    Map<String, dynamic>? userSettings,
+    Map<String, dynamic>? globalParams,
+    Map<String, dynamic>? chatParams,
+    String? reasoningEffort,
+    String? parentId,
+    Map<String, dynamic>? userMessage,
+    Map<String, dynamic>? variables,
+    List<Map<String, dynamic>>? files,
+    List<ChatCompletionTarget>? messageIds,
+    bool viaTether = false,
+    String? regenerationMessageId,
+    bool continueAnswer = false,
+    bool queueIfRunning = false,
+    ApiAuthSnapshot? authSnapshot,
+  }) async {
+    final handle = await postChatCompletion(
+      messages: messages,
+      model: model,
+      conversationId: conversationId,
+      terminalId: terminalId,
+      toolIds: toolIds,
+      filterIds: filterIds,
+      skillIds: skillIds,
+      enableWebSearch: enableWebSearch,
+      enableImageGeneration: enableImageGeneration,
+      enableCodeInterpreter: enableCodeInterpreter,
+      isVoiceMode: isVoiceMode,
+      modelItem: modelItem,
+      sessionIdOverride: sessionIdOverride,
+      toolServers: toolServers,
+      backgroundTasks: backgroundTasks,
+      responseMessageId: responseMessageId,
+      userSettings: userSettings,
+      globalParams: globalParams,
+      chatParams: chatParams,
+      reasoningEffort: reasoningEffort,
+      parentId: parentId,
+      userMessage: userMessage,
+      variables: variables,
+      files: files,
+      messageIds: messageIds,
+      viaTether: viaTether,
+      regenerationMessageId: regenerationMessageId,
+      continueAnswer: continueAnswer,
+      queueIfRunning: queueIfRunning,
+      authSnapshot: authSnapshot,
+    );
+    // Copy: a listener may release itself while another runs.
+    final postStartedHooks = List<Future<void> Function(
+      ChatCompletionPostHandle,
+    )>.of(_chatCompletionPostStartedHooks);
+    for (final onStarted in postStartedHooks) {
+      try {
+        await onStarted(handle);
+      } catch (error, stackTrace) {
+        DebugLogger.error(
+          'chat-completion-post-started-hook-failed',
+          scope: 'api/chat',
+          error: error,
+          stackTrace: stackTrace,
+          data: {'messageId': handle.messageId},
+        );
+      }
+    }
+    return handle.classify();
   }
   // -----------------------------------------------------------------------
   // Response classification

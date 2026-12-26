@@ -6,6 +6,7 @@ import 'package:conduit_core/providers/app_providers.dart'
     show
         activeChatIdsProvider,
         activeConversationProvider,
+        backendConfigProvider,
         conversationsProvider,
         isTemporaryChat,
         refreshConversationsCache;
@@ -17,6 +18,8 @@ import 'package:conduit_core/services/chat_completion_transport.dart';
 import 'package:conduit_core/services/socket_service.dart';
 
 import 'package:conduit_core/services/streaming_helper.dart';
+
+import 'package:conduit_core/utils/server_version_compat.dart';
 
 import 'package:conduit_core/sync/sync_engine.dart';
 
@@ -35,6 +38,25 @@ import 'package:conduit_core/features/terminal/providers/terminal_providers.dart
 // Transport metadata helpers
 // ---------------------------------------------------------------------------
 
+/// Whether the configured server runs a socket-bound completion to the end
+/// inside the POST and only then answers with JSON `null` (Open WebUI 0.14.3+).
+///
+/// Such a request's HTTP headers arrive after the generation finished, so the
+/// socket handler has to be attached before the response is awaited to show
+/// progress live instead of replaying the buffer at the end.
+bool serverCompletesOverSocketDuringPost(dynamic ref) {
+  try {
+    final config = ref.read(backendConfigProvider).value;
+    return ServerVersionCompat.knownAtLeast(
+          config?.version,
+          '0.14.3',
+        ) ==
+        true;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// Writes transport metadata to the assistant message so that downstream
 /// consumers (e.g. the stop provider) can determine which cancellation path
 /// to follow without re-inspecting the network layer.
@@ -46,6 +68,10 @@ void writeTransportMetadata({
   /// The one answer of a multi-model turn this session belongs to. Null writes
   /// to the list tail, as a single-answer turn does.
   String? slotMessageId,
+
+  /// Whether a Stop must reach the in-flight POST of a provisional session
+  /// whose task id is not known yet.
+  bool provisionalAbortHandle = false,
 }) {
   ChatMessage update(ChatMessage m) {
     final meta = Map<String, dynamic>.from(m.metadata ?? const {});
@@ -58,7 +84,7 @@ void writeTransportMetadata({
         meta['taskConversationId'] = session.conversationId;
       }
     }
-    if (session.abort != null) {
+    if (session.abort != null || provisionalAbortHandle) {
       meta['hasActiveAbortHandle'] = true;
     }
     return m.copyWith(metadata: meta);
@@ -301,6 +327,10 @@ Future<bool> dispatchChatTransport({
   /// written, and the socket session ID is forced to `null` so the streaming
   /// helper binds the server's (possibly foreign) `message_id` by `chat_id`.
   bool isResume = false,
+
+  /// Marks a provisional early-attached session whose POST a Stop must still
+  /// reach before the server's task id arrives.
+  bool provisionalAbortHandle = false,
   bool Function()? ownsActiveConversation,
   // Resume dispatch can originate from ChatMessagesNotifier itself. Supplying
   // that instance avoids asking its Riverpod Ref to read its own provider,
@@ -348,6 +378,7 @@ Future<bool> dispatchChatTransport({
     session: session,
     messageNotifier: messageNotifier,
     slotMessageId: slot,
+    provisionalAbortHandle: provisionalAbortHandle,
   );
 
   try {

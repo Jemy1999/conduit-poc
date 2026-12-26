@@ -14,6 +14,8 @@ import 'package:conduit_core/providers/host_ports.dart';
 import 'package:conduit_core/providers/openwebui_accounts_controller.dart';
 import 'package:conduit_core/services/api_service.dart';
 
+import '../../../core/auth/sso_credentials_store.dart'
+    show SsoCredentials, SsoCredentialsStore, ssoCredentialsKeyFor;
 import '../../../shared/services/input_validation_service.dart';
 import '../../../shared/services/navigation_service.dart';
 import '../../../core/services/haptic_service.dart';
@@ -132,6 +134,8 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
   final TextEditingController _apiKeyController = TextEditingController();
   final TextEditingController _ldapUsernameController = TextEditingController();
   final TextEditingController _ldapPasswordController = TextEditingController();
+  final TextEditingController _ssoEmailController = TextEditingController();
+  final TextEditingController _ssoPasswordController = TextEditingController();
   final FocusNode _usernameFocus = FocusNode();
   final FocusNode _passwordFocus = FocusNode();
   final FocusNode _ldapUsernameFocus = FocusNode();
@@ -139,6 +143,10 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
   final FocusNode _tokenFocus = FocusNode();
 
   bool _obscurePassword = true;
+  bool _obscureSsoPassword = true;
+  Timer? _ssoCredentialsSaveDebounce;
+  int _ssoCredentialsGeneration = 0;
+  SsoCredentials? _savedSsoCredentials;
   AuthMode _authMode = AuthMode.credentials;
 
   // The route hands these over in its `extra`, which go_router does not keep
@@ -287,15 +295,20 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
       _apiKeyController,
       _ldapUsernameController,
       _ldapPasswordController,
+      _ssoEmailController,
+      _ssoPasswordController,
     ]) {
       controller.addListener(_resetTransientLogin);
     }
+    _ssoEmailController.addListener(_scheduleSsoCredentialsSave);
+    _ssoPasswordController.addListener(_scheduleSsoCredentialsSave);
     _setDefaultAuthMode();
     // Hydrate programmatic field values before surfacing auth errors so the
     // controller listeners cannot immediately clear the message.
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       try {
         await _loadSavedCredentials();
+        await _loadSavedSsoCredentials();
       } finally {
         if (mounted) {
           _checkAuthStateError();
@@ -380,6 +393,61 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
     }
   }
 
+  String get _ssoCredentialsStorageKey {
+    final config = _serverConfig ?? ref.read(activeServerProvider).value;
+    return ssoCredentialsKeyFor(config?.id ?? '', config?.url);
+  }
+
+  /// Fills the SSO tab's email/password from the saved IdP credentials.
+  Future<void> _loadSavedSsoCredentials() async {
+    final store = SsoCredentialsStore(ref.read(secureStorageProvider));
+    final saved = await store.load(_ssoCredentialsStorageKey);
+    if (!mounted || saved == null) return;
+    _savedSsoCredentials = saved;
+    _ssoEmailController.text = saved.email;
+    _ssoPasswordController.text = saved.password;
+  }
+
+  void _scheduleSsoCredentialsSave() {
+    _ssoCredentialsSaveDebounce?.cancel();
+    _ssoCredentialsSaveDebounce = Timer(
+      const Duration(milliseconds: 500),
+      () => unawaited(_persistSsoCredentials()),
+    );
+  }
+
+  Future<void> _persistSsoCredentials() async {
+    final email = _ssoEmailController.text.trim();
+    final password = _ssoPasswordController.text;
+    if (email.isEmpty || password.isEmpty) return;
+    final generation = ++_ssoCredentialsGeneration;
+    final credentials = SsoCredentials(email: email, password: password);
+    _savedSsoCredentials = credentials;
+    final store = SsoCredentialsStore(ref.read(secureStorageProvider));
+    await store.save(_ssoCredentialsStorageKey, credentials);
+    // A clear that raced this write must win even when its delete completed
+    // before this save. Only re-clear when the fields are now empty so a
+    // newer write is not wiped by an older save finishing late.
+    if (generation != _ssoCredentialsGeneration &&
+        _ssoEmailController.text.trim().isEmpty &&
+        _ssoPasswordController.text.isEmpty) {
+      await store.clear(_ssoCredentialsStorageKey);
+    }
+  }
+
+  Future<void> _clearSsoCredentials() async {
+    _ssoCredentialsGeneration++;
+    // Clear the fields first: their listeners schedule a debounced save, which
+    // is cancelled right after so no timer can revive the cleared credentials.
+    _ssoEmailController.clear();
+    _ssoPasswordController.clear();
+    _ssoCredentialsSaveDebounce?.cancel();
+    _ssoCredentialsSaveDebounce = null;
+    _savedSsoCredentials = null;
+    final store = SsoCredentialsStore(ref.read(secureStorageProvider));
+    await store.clear(_ssoCredentialsStorageKey);
+  }
+
   /// Puts the cursor where typing starts: the username, or the password when
   /// the username was remembered.
   void _focusFirstEmptyField() {
@@ -413,6 +481,9 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
     _apiKeyController.dispose();
     _ldapUsernameController.dispose();
     _ldapPasswordController.dispose();
+    _ssoCredentialsSaveDebounce?.cancel();
+    _ssoEmailController.dispose();
+    _ssoPasswordController.dispose();
     super.dispose();
   }
 
@@ -1034,7 +1105,10 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
   bool get _ssoSetUpOnly =>
       _authMode == AuthMode.sso && !_browserConfigured && !_hasWebViewSso;
 
-  void _signInWithSso() {
+  Future<void> _signInWithSso() async {
+    // Persist first so the in-app SSO page always sees the latest credentials
+    // when it loads them from the store.
+    await _persistSsoCredentials();
     if (_ssoInBrowser) {
       unawaited(_signInWithBrowser());
     } else if (_ssoSetUpOnly) {
@@ -1186,17 +1260,86 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
   Widget _buildSsoSection() {
     final configured = _browserConfigured;
     final address = Uri.tryParse(_resolvedServerConfig?.url ?? '');
-    return BrowserSignInSection(
-      description: _ssoSubtitle(AppLocalizations.of(context)!),
-      configured: configured,
-      busy: _isSigningIn,
-      insecureAddress: configured && address?.scheme.toLowerCase() == 'http',
-      failure: _browserFailure,
-      onUseInApp: _offersInAppAfterBrowserFailure ? _navigateToSso : null,
-      onOpenSettings: _offersSettingsAfterBrowserFailure
-          ? _openBrowserSignInSettings
-          : null,
-      onRetry: _retryBrowserSignIn,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        BrowserSignInSection(
+          description: _ssoSubtitle(AppLocalizations.of(context)!),
+          configured: configured,
+          busy: _isSigningIn,
+          insecureAddress: configured && address?.scheme.toLowerCase() == 'http',
+          failure: _browserFailure,
+          onUseInApp: _offersInAppAfterBrowserFailure ? _navigateToSso : null,
+          onOpenSettings: _offersSettingsAfterBrowserFailure
+              ? _openBrowserSignInSettings
+              : null,
+          onRetry: _retryBrowserSignIn,
+        ),
+        const SizedBox(height: Spacing.lg),
+        _buildSsoCredentialsFields(AppLocalizations.of(context)!),
+      ],
+    );
+  }
+
+  /// Saved IdP email/password used to fill the SSO WebView login form.
+  Widget _buildSsoCredentialsFields(AppLocalizations l10n) {
+    return Column(
+      key: const ValueKey<String>('sso_credentials_form'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AccessibleFormField(
+          label: l10n.usernameOrEmail,
+          hint: l10n.usernameOrEmailHint,
+          controller: _ssoEmailController,
+          keyboardType: TextInputType.emailAddress,
+          textInputAction: TextInputAction.next,
+          autocorrect: false,
+          onSubmitted: (_) => FocusScope.of(context).nextFocus(),
+          autofillHints: const [AutofillHints.username, AutofillHints.email],
+        ),
+        const SizedBox(height: Spacing.lg),
+        AccessibleFormField(
+          label: l10n.password,
+          hint: l10n.passwordHint,
+          controller: _ssoPasswordController,
+          obscureText: _obscureSsoPassword,
+          textInputAction: TextInputAction.done,
+          autocorrect: false,
+          suffixIcon: ConduitIconButton(
+            icon: _obscureSsoPassword
+                ? (context.usesCupertinoChrome
+                      ? CupertinoIcons.eye_slash
+                      : Icons.visibility_off)
+                : (context.usesCupertinoChrome
+                      ? CupertinoIcons.eye
+                      : Icons.visibility),
+            iconColor: context.conduitTheme.iconSecondary,
+            onPressed: () =>
+                setState(() => _obscureSsoPassword = !_obscureSsoPassword),
+            tooltip: _obscureSsoPassword ? l10n.showPassword : l10n.hidePassword,
+            isCompact: true,
+          ),
+          onSubmitted: (_) => _submitFromKeyboard(),
+          autofillHints: const [AutofillHints.password],
+        ),
+        if (_ssoEmailController.text.isNotEmpty ||
+            _ssoPasswordController.text.isNotEmpty ||
+            _savedSsoCredentials != null) ...[
+          const SizedBox(height: Spacing.sm),
+          Align(
+            alignment: Alignment.centerRight,
+            child: ConduitIconButton(
+              icon: context.usesCupertinoChrome
+                  ? CupertinoIcons.trash
+                  : Icons.delete_outline,
+              iconColor: context.conduitTheme.iconSecondary,
+              tooltip: l10n.clear,
+              onPressed: _clearSsoCredentials,
+              isCompact: true,
+            ),
+          ),
+        ],
+      ],
     );
   }
 
@@ -1581,6 +1724,9 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
       return;
     }
 
+    // Ensure the SSO page reads the latest saved IdP credentials.
+    _ssoCredentialsSaveDebounce?.cancel();
+    await _persistSsoCredentials();
     await context.pushNamed(RouteNames.ssoAuth, extra: _serverConfig);
     if (mounted) setState(() => _isSigningIn = false);
   }

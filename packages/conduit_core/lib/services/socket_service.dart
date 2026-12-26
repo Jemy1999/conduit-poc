@@ -192,12 +192,12 @@ class SocketService {
   // especially important for early `request:chat:completion` events that may
   // target a session before the handler attaches.
 
-  static const int maxBufferedEventsPerScope = 256;
-  static const int maxBufferedBytesPerScope = 2 * 1024 * 1024;
+  static const int maxBufferedEventsPerScope = 4096;
+  static const int maxBufferedBytesPerScope = 16 * 1024 * 1024;
   static const int maxBufferedEventBytes = 512 * 1024;
   static const int maxBufferedScopes = 8;
   static const int maxReplayGapTombstones = 16;
-  static const Duration bufferedEventExpiry = Duration(seconds: 30);
+  static const Duration bufferedEventExpiry = Duration(minutes: 10);
 
   final Map<String, _BufferedChatEventScope> _eventBuffer = {};
   final LinkedHashSet<_BufferedChatEventScope> _bufferScopes =

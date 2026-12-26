@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' show Platform;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
@@ -11,6 +12,8 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/auth/native_cookie_manager.dart';
+import '../../../core/auth/sso_credentials_store.dart'
+    show SsoCredentials, SsoCredentialsStore, ssoCredentialsKeyFor;
 import '../../../platform/webview_cookie_helper.dart';
 
 import 'package:conduit_core/auth/sso_session_diagnostics.dart';
@@ -96,16 +99,55 @@ Future<void> refreshSsoAuthWebView<Controller>({
   }
 }
 
+/// Prepares the SSO WebView without destroying a still-valid identity
+/// provider session.
+///
+/// Only an explicit sign-out or account switch clears WebView data; that is
+/// the incomplete-logout fence [WebViewCookieHelper.ensurePendingLogoutDataCleared]
+/// drains before the page is created. Keeping the identity provider's cookies
+/// lets a returning user pass the OIDC redirect without typing a password
+/// again, and keeps Open WebUI 0.14.3's path-scoped `refresh_token` cookie
+/// alive for silent session renewal.
 @visibleForTesting
-Future<bool> prepareFreshSsoWebViewSession({
-  Future<bool> Function()? clearCookies,
-  Future<bool> Function()? clearWebsiteData,
+Future<bool> prepareSsoWebViewSession({
+  Future<bool> Function()? ensurePendingLogoutDataCleared,
 }) async {
-  final cookiesCleared =
-      await (clearCookies ?? WebViewCookieHelper.clearCookies)();
-  final websiteDataCleared =
-      await (clearWebsiteData ?? WebViewCookieHelper.clearWebsiteData)();
-  return cookiesCleared && websiteDataCleared;
+  return await (ensurePendingLogoutDataCleared ??
+      WebViewCookieHelper.ensurePendingLogoutDataCleared)();
+}
+
+/// Reads Open WebUI 0.14.3's path-scoped session renewal cookie.
+///
+/// `refresh_token` is scoped to [ssoSessionRefreshPath], so a root-path cookie
+/// read cannot see it. Both the refresh path and `/api/v1/auths/` are tried
+/// because a platform cookie store may scope differently. Failures are logged
+/// and yield an empty map: a missing refresh cookie never blocks sign-in.
+@visibleForTesting
+Future<Map<String, String>> readSsoRefreshPathCookies({
+  required String serverUrl,
+  Future<Map<String, String>> Function(String url)? readCookies,
+}) async {
+  final reader = readCookies ?? NativeCookieManager.getCookiesForUrl;
+  final base = serverUrl.endsWith('/')
+      ? serverUrl.substring(0, serverUrl.length - 1)
+      : serverUrl;
+  final candidates = <String>[
+    '$base$ssoSessionRefreshPath',
+    '$base/api/v1/auths/',
+  ];
+  for (final url in candidates) {
+    try {
+      final cookies = await reader(url);
+      if (ssoRefreshCookieValue(cookies) != null) return cookies;
+    } catch (error) {
+      DebugLogger.log(
+        'sso-refresh-cookie-read-failed',
+        scope: 'auth/sso',
+        data: {'errorType': error.runtimeType.toString()},
+      );
+    }
+  }
+  return const <String, String>{};
 }
 
 /// Claims a new refresh generation unless token handling already owns the flow.
@@ -142,6 +184,133 @@ int ssoSessionCookiePollAttempts({
   if (interval <= Duration.zero) return 1;
   final attempts = timeout.inMilliseconds ~/ interval.inMilliseconds;
   return attempts < 1 ? 1 : attempts;
+}
+
+/// Delays (in milliseconds) after `onLoadStop` for the bounded IdP form probe.
+///
+/// The IdP is a Vue SPA: its inputs appear asynchronously after page load.
+/// Four attempts cover a slow render without clicking submit twice.
+@visibleForTesting
+const List<int> ssoAutoFillRetryDelaysMs = <int>[400, 800, 1500, 2500];
+
+/// Whether a WebView page can be the saved-credentials IdP login form.
+///
+/// The known i-school.net hosts are tried directly; any other external
+/// HTTPS/HTTP page is probed by the injected JS, which only acts when the
+/// expected account and password inputs exist.
+@visibleForTesting
+bool ssoAutoFillPageMatches({
+  required String url,
+  required String serverUrl,
+}) {
+  final lower = url.toLowerCase();
+  if (lower.contains('static.i-school.net') ||
+      lower.contains('sso.i-school.net')) {
+    return true;
+  }
+  final uri = Uri.tryParse(url);
+  if (uri == null ||
+      !uri.hasScheme ||
+      (uri.scheme.toLowerCase() != 'https' &&
+          uri.scheme.toLowerCase() != 'http')) {
+    return false;
+  }
+  return !webViewUrlHasTrustedServerOrigin(pageUrl: url, serverUrl: serverUrl);
+}
+
+/// The page identity used to keep one auto-submit per IdP login document.
+///
+/// Mirrors `location.origin + location.pathname` in the injected script so
+/// hash-only SPA route changes cannot cause a second click.
+@visibleForTesting
+String ssoAutoFillPageKey(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || !uri.hasScheme || uri.host.isEmpty) return url;
+  return '${uri.origin}${uri.path}';
+}
+
+/// JavaScript that fills and submits the Vue IdP login form once.
+///
+/// Credentials are serialized with [jsonEncode] so quotes, backslashes and
+/// newlines cannot break the script or inject code. Vue's `v-model` is driven
+/// through the native value setter plus `input`/`change` events. A window
+/// flag keyed by origin + pathname prevents a second submit on the same page.
+/// Returns a short non-sensitive status token, never a credential.
+@visibleForTesting
+String ssoAutoFillScriptForCredentials({
+  required String email,
+  required String password,
+}) {
+  final emailLiteral = jsonEncode(email);
+  final passwordLiteral = jsonEncode(password);
+  return '''
+(function() {
+  var submittedKey = '__conduitSsoAutofillSubmitted';
+  var pageKey = location.origin + location.pathname;
+  if (window[submittedKey] === pageKey) return 'already';
+  var accountValue = $emailLiteral;
+  var passwordValue = $passwordLiteral;
+  if (!accountValue || !passwordValue) return 'empty';
+  function visible(el) {
+    if (!el) return false;
+    var style = window.getComputedStyle(el);
+    return style.visibility !== 'hidden' &&
+        style.display !== 'none' &&
+        el.getClientRects().length > 0;
+  }
+  function setValue(el, value) {
+    var proto = el instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+    var setter = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (!setter || !setter.set) return false;
+    setter.set.call(el, value);
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+    el.dispatchEvent(new Event('change', {bubbles: true}));
+    return true;
+  }
+  var account = document.querySelector('input.r22[type="text"][placeholder="请输入账号"]');
+  if (!visible(account)) {
+    var textInputs = document.querySelectorAll('input[type="text"]');
+    for (var i = 0; i < textInputs.length; i++) {
+      if (visible(textInputs[i]) &&
+          (textInputs[i].placeholder || '').indexOf('账号') >= 0) {
+        account = textInputs[i];
+        break;
+      }
+    }
+  }
+  var pass = document.querySelector('input.r22[type="password"][placeholder="请输入密码"]');
+  if (!visible(pass)) {
+    var passInputs = document.querySelectorAll('input[type="password"]');
+    for (var i = 0; i < passInputs.length; i++) {
+      if (visible(passInputs[i])) {
+        pass = passInputs[i];
+        break;
+      }
+    }
+  }
+  if (!visible(account) || !visible(pass)) return 'missing-form';
+  var checkbox = document.querySelector('label.r7 input[type="checkbox"]');
+  if (checkbox && !checkbox.checked) checkbox.click();
+  setValue(account, accountValue);
+  setValue(pass, passwordValue);
+  var buttons = document.querySelectorAll('div.r5');
+  var loginButton = null;
+  for (var i = 0; i < buttons.length; i++) {
+    var text = (buttons[i].innerText || buttons[i].textContent || '')
+        .replace(/\\s+/g, '');
+    if (text.indexOf('登录') >= 0) {
+      loginButton = buttons[i];
+      break;
+    }
+  }
+  if (!loginButton) return 'missing-button';
+  window[submittedKey] = pageKey;
+  loginButton.click();
+  return 'submitted';
+})()
+''';
 }
 
 /// Outcome of [pollSsoSessionCookie].
@@ -295,6 +464,9 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
   String? _expectedReplacementLoadUrl;
   VoidCallback? _releasePendingSessionReset;
   bool _shouldRenderWebView = false;
+  SsoCredentials? _ssoCredentials;
+  int _autoFillGeneration = 0;
+  String? _autoFillSubmittedPage;
 
   @override
   void initState() {
@@ -309,6 +481,7 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
   void dispose() {
     // Increment attempt ID to cancel any in-flight token capture operations
     _captureAttemptId++;
+    _autoFillGeneration++;
     _cancelPendingSessionReset();
     // Clear controller reference (WebViewController doesn't have a dispose method,
     // but setting to null ensures callbacks check mounted state)
@@ -349,30 +522,27 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
       return;
     }
 
+    // Saved IdP credentials are optional: without them the WebView behaves as
+    // before and the user signs in manually.
+    final store = SsoCredentialsStore(ref.read(secureStorageProvider));
+    _ssoCredentials = await store.load(
+      ssoCredentialsKeyFor(_ssoServerConfig?.id ?? '', _serverUrl),
+    );
+    if (!mounted) return;
+
     DebugLogger.auth(
       'Initializing SSO WebView for ${webViewOriginForLog(_serverUrl)}',
       scope: 'auth/sso',
     );
 
-    final webViewDataReady =
-        await WebViewCookieHelper.ensurePendingLogoutDataCleared();
+    // Only an explicit sign-out or account switch clears WebView data, and the
+    // incomplete-logout fence drains that here. Keeping the identity
+    // provider's cookies and the path-scoped refresh cookie lets a returning
+    // user pass the OIDC redirect (and silently renew the Open WebUI session)
+    // instead of signing in again.
+    final webViewDataReady = await prepareSsoWebViewSession();
     if (!mounted) return;
     if (!webViewDataReady) {
-      setState(() {
-        _error = AppLocalizations.of(context)!.ssoAuthFailed;
-        _isLoading = false;
-        _shouldRenderWebView = false;
-      });
-      return;
-    }
-
-    // Clear cookies before loading to ensure a fresh identity boundary. A real
-    // platform failure blocks this WebView; an already-empty store verifies as
-    // success in WebViewCookieHelper.
-    final cookiesCleared = await prepareFreshSsoWebViewSession();
-
-    if (!mounted) return;
-    if (!cookiesCleared) {
       _updateSsoDiagnostics(
         ssoSessionValidationDiagnostics(
           cookies: const {},
@@ -388,6 +558,7 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
       return;
     }
 
+    _resetSsoAutoFillLock();
     setState(() {
       _controller = null;
       _shouldRenderWebView = true;
@@ -435,6 +606,79 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
     }
   }
 
+  /// Clears the Dart single-submit lock for a new document load.
+  ///
+  /// The injected script keeps its own per-document guard against double
+  /// clicks; resetting here lets a reload or a login retry inject again while
+  /// still preventing duplicate submits within one loaded page.
+  void _resetSsoAutoFillLock() {
+    _autoFillGeneration++;
+    _autoFillSubmittedPage = null;
+  }
+
+  /// Schedules bounded IdP form probes after `onLoadStop`.
+  ///
+  /// Each attempt is independent and keyed by a navigation generation, so a
+  /// later page or a disposed widget cancels stale injections.
+  void _scheduleSsoAutoFill(String url) {
+    final credentials = _ssoCredentials;
+    final serverUrl = _serverUrl;
+    if (credentials == null || credentials.isEmpty || serverUrl == null) {
+      return;
+    }
+    if (!ssoAutoFillPageMatches(url: url, serverUrl: serverUrl)) return;
+    // Supersede any probes scheduled for the previous page.
+    final generation = ++_autoFillGeneration;
+    for (var index = 0; index < ssoAutoFillRetryDelaysMs.length; index++) {
+      unawaited(
+        _runSsoAutoFillAttempt(
+          url: url,
+          credentials: credentials,
+          generation: generation,
+          attempt: index + 1,
+          delay: Duration(milliseconds: ssoAutoFillRetryDelaysMs[index]),
+        ),
+      );
+    }
+  }
+
+  Future<void> _runSsoAutoFillAttempt({
+    required String url,
+    required SsoCredentials credentials,
+    required int generation,
+    required int attempt,
+    required Duration delay,
+  }) async {
+    await Future<void>.delayed(delay);
+    if (!mounted || generation != _autoFillGeneration) return;
+    if (_tokenCaptured || _sessionResetInProgress || _error != null) return;
+    final controller = _controller;
+    if (controller == null) return;
+    final pageKey = ssoAutoFillPageKey(url);
+    if (_autoFillSubmittedPage == pageKey) return;
+    try {
+      final result = await controller.evaluateJavascript(
+        source: ssoAutoFillScriptForCredentials(
+          email: credentials.email,
+          password: credentials.password,
+        ),
+      );
+      final status = result?.toString() ?? 'unknown';
+      DebugLogger.log(
+        'sso-auto-fill-result',
+        scope: 'auth/sso',
+        data: {'status': status, 'attempt': attempt},
+      );
+      if (status == 'submitted') _autoFillSubmittedPage = pageKey;
+    } catch (error) {
+      DebugLogger.warning(
+        'sso-auto-fill-failed: $error',
+        scope: 'auth/sso',
+        data: {'attempt': attempt},
+      );
+    }
+  }
+
   void _onPageStarted(String url) {
     DebugLogger.auth(
       'SSO page started: ${webViewOriginForLog(url)}',
@@ -450,6 +694,9 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
     }
     // Increment attempt ID to cancel any in-progress retry sequences
     _captureAttemptId++;
+    // A new document load gets a fresh auto-submit budget: the JS window flag
+    // resets on reload, so the Dart-side lock must not survive it.
+    _resetSsoAutoFillLock();
     setState(() {
       _isLoading = true;
       _error = null;
@@ -495,6 +742,10 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
     });
 
     if (_tokenCaptured) return;
+
+    // With saved credentials, try to fill and submit the IdP login form while
+    // keeping the WebView usable if the form is absent or slow to render.
+    _scheduleSsoAutoFill(url);
 
     final uri = Uri.parse(url);
 
@@ -794,7 +1045,18 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
 
       // Keep only cookies relevant to the 0.14.2+ session so a leftover
       // `owui-session` cannot ride along beside the fresh `token`.
-      final cookies = ssoSessionCookiesWithoutLegacy(result.cookies);
+      var cookies = ssoSessionCookiesWithoutLegacy(result.cookies);
+      // 0.14.3 scopes its `refresh_token` cookie to the refresh endpoint, so
+      // a root-path read cannot see it. Read it through that path and keep it
+      // with the captured session for silent renewal.
+      final refreshPathCookies = await readSsoRefreshPathCookies(
+        serverUrl: serverUrl,
+        readCookies: NativeCookieManager.getCookiesForUrl,
+      );
+      if (!mounted || _sessionResetInProgress || attemptId != _captureAttemptId) {
+        return false;
+      }
+      cookies = ssoCookiesWithRefreshPath(cookies, refreshPathCookies);
       final sessionValue = ssoSessionCookieValue(cookies)!;
       final capturedDiagnostics = ssoSessionValidationDiagnostics(
         cookies: cookies,
@@ -1016,8 +1278,12 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
           );
           if (refreshed.superseded) return;
           if (!refreshed.found) break;
-          final nextCookies =
-              ssoSessionCookiesWithoutLegacy(refreshed.cookies);
+          // Carry the already-captured path-scoped refresh cookie forward:
+          // the retry poll reads the root path only.
+          final nextCookies = ssoCookiesWithRefreshPath(
+            ssoSessionCookiesWithoutLegacy(refreshed.cookies),
+            currentCookies,
+          );
           final nextToken = ssoSessionCookieValue(nextCookies);
           if (nextToken == null || nextToken == currentToken) break;
           currentCookies = nextCookies;
@@ -1164,33 +1430,16 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
             return;
           }
 
+          _resetSsoAutoFillLock();
           setState(() {
             _isLoading = true;
             _error = null;
             _tokenCaptured = false;
           });
 
-          final cookiesCleared = await prepareFreshSsoWebViewSession();
-          if (!mounted) {
-            releaseSessionReset();
-            return;
-          }
-          if (!cookiesCleared) {
-            _updateSsoDiagnostics(
-              ssoSessionValidationDiagnostics(
-                cookies: const {},
-                sessionToken: '',
-                captureStage: 'webview-session-reset-failed',
-              ),
-            );
-            setState(() {
-              _error = AppLocalizations.of(context)!.ssoAuthFailed;
-              _isLoading = false;
-            });
-            releaseSessionReset();
-            return;
-          }
-
+          // Reloading the sign-in page keeps the identity provider's cookies
+          // and the path-scoped refresh cookie: a returning user passes the
+          // OIDC redirect without retyping a password.
           final replacementUrl = '$serverUrl/auth';
           _expectedReplacementLoadUrl = replacementUrl;
           _releasePendingSessionReset = releaseSessionReset;

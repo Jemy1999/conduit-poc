@@ -1684,7 +1684,10 @@ void main() {
       addTearDown(service.dispose);
       service.startBuffering('chat-bytes');
       final boundedPayload = 'x' * 210000;
-      for (var index = 0; index < 6; index += 1) {
+      final boundedEventBytes = 16 + boundedPayload.length * 2;
+      final byteLimitEvents =
+          SocketService.maxBufferedBytesPerScope ~/ boundedEventBytes + 2;
+      for (var index = 0; index < byteLimitEvents; index += 1) {
         service.debugHandleChatEvent(
           event('chat-bytes', index, payload: boundedPayload),
         );
@@ -1722,7 +1725,7 @@ void main() {
       addTearDown(service.dispose);
       service.startBuffering('chat-expired');
       service.debugHandleChatEvent(event('chat-expired', 0));
-      now = now.add(const Duration(seconds: 31));
+      now = now.add(SocketService.bufferedEventExpiry + const Duration(seconds: 1));
       SocketReplayGapReason? expiredReason;
       service.addChatEventHandler(
         conversationId: 'chat-expired',

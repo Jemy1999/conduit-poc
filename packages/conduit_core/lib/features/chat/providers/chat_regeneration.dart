@@ -1620,6 +1620,22 @@ Future<void> regenerateMessage(
       messageId: assistantMessageId,
     );
 
+    bool earlySocketDispatchAttached = false;
+    Future<void> Function(ChatCompletionPostHandle)? registeredPostStartedHook;
+
+    // Releases the handler attached before the POST answered, so a retired or
+    // abandoned early transport never keeps consuming socket events.
+    void retireEarlySocketDispatch(String reason) {
+      if (!earlySocketDispatchAttached) return;
+      earlySocketDispatchAttached = false;
+      DebugLogger.log(
+        'early-socket-handler-retired',
+        scope: 'chat/completion',
+        data: {'assistantMessageId': assistantMessageId, 'reason': reason},
+      );
+      ref.read(chatMessagesProvider.notifier).cancelSocketSubscriptions();
+    }
+
     try {
       if (!ownsLiveRegenerationPlaceholder()) {
         _clearOpenWebUiRegenerationAttemptMarker(
@@ -1635,6 +1651,58 @@ Future<void> regenerateMessage(
         messageId: assistantMessageId,
         admitted: admittedToolServers,
       );
+      // Open WebUI 0.14.3 runs a socket-bound completion inside the POST and
+      // streams progress over the socket before the HTTP response arrives.
+      if (socketSessionId != null && serverCompletesOverSocketDuringPost(ref)) {
+        Future<void> onPostStarted(ChatCompletionPostHandle handle) async {
+          if (handle.messageId != assistantMessageId) return;
+          earlySocketDispatchAttached = await dispatchChatTransport(
+            ref: ref,
+            session: ChatCompletionSession.resumeSocket(
+              messageId: handle.messageId,
+              conversationId: handle.conversationId,
+            ),
+            assistantMessageId: assistantMessageId,
+            modelId: serverModelId,
+            modelItem: modelItem,
+            activeConversationId: regenerationOwner.chatId,
+            api: api!,
+            socketService: socketService,
+            workerManager: ref.read(workerManagerProvider),
+            webSearchEnabled: webSearchEnabled,
+            imageGenerationEnabled: imageGenerationEnabled,
+            isBackgroundFlow:
+                isBackgroundToolsFlowPre ||
+                isBackgroundWebSearchPre ||
+                imageGenerationEnabled ||
+                codeInterpreterEnabled ||
+                bgTasks.isNotEmpty,
+            modelUsesReasoning: _modelUsesReasoning(selectedModel.id),
+            toolsEnabled:
+                toolIdsForApi.isNotEmpty ||
+                terminalIdForApi != null ||
+                (toolServers != null && toolServers.isNotEmpty) ||
+                imageGenerationEnabled ||
+                codeInterpreterEnabled,
+            isTemporary: isTemporary,
+            filterIds: selectedFilterIds.isNotEmpty
+                ? selectedFilterIds
+                : null,
+            isResume: true,
+            provisionalAbortHandle: true,
+            ownsActiveConversation: () =>
+                activeOpenWebUiChatIdForMutation(
+                  ref,
+                  regenerationOwner,
+                ) !=
+                null,
+            ownsPendingPlaceholder: ownsLiveRegenerationPlaceholder,
+            viaTether: viaTether,
+          );
+        }
+        registeredPostStartedHook = onPostStarted;
+        api!.addChatCompletionPostStartedHook(onPostStarted);
+      }
       // Use transport-aware session dispatch
       final ChatCompletionSession session;
       try {
@@ -1682,6 +1750,7 @@ Future<void> regenerateMessage(
         // only while nothing answers it. One with an answer of its own, held
         // by a server not known to read what it names, fails as any
         // regeneration does, and keeps that answer here.
+        retireEarlySocketDispatch('held');
         if (earlierHolds == null) rethrow;
         await settleHeldOpenWebUiCompletion(
           ref,
@@ -1703,6 +1772,7 @@ Future<void> regenerateMessage(
             regenerationPlaceholderForAttempt,
           ) &&
           !ownsLiveRegenerationPlaceholder()) {
+        retireEarlySocketDispatch('placeholder-lost');
         await _abortQuietly(session);
         stopSubmittedTasks(session);
         _clearOpenWebUiRegenerationAttemptMarker(
@@ -1722,6 +1792,7 @@ Future<void> regenerateMessage(
         regenerationOwner,
       );
       if (activeOwnerChatId == null) {
+        retireEarlySocketDispatch('owner-changed-after-submit');
         DebugLogger.log(
           'regeneration-owner-changed-after-submit',
           scope: 'chat/completion',
@@ -1747,6 +1818,7 @@ Future<void> regenerateMessage(
       }
       regenerationOwner.chatId = activeOwnerChatId;
       if (!ownsLiveRegenerationPlaceholder()) {
+        retireEarlySocketDispatch('placeholder-lost');
         await _abortQuietly(session);
         stopSubmittedTasks(session);
         _clearOpenWebUiRegenerationAttemptMarker(
@@ -1765,33 +1837,48 @@ Future<void> regenerateMessage(
           codeInterpreterEnabled ||
           bgTasks.isNotEmpty;
 
-      final attached = await dispatchChatTransport(
-        ref: ref,
-        session: session,
-        assistantMessageId: assistantMessageId,
-        modelId: serverModelId,
-        modelItem: modelItem,
-        activeConversationId: regenerationOwner.chatId,
-        api: api!,
-        socketService: socketService,
-        workerManager: ref.read(workerManagerProvider),
-        webSearchEnabled: webSearchEnabled,
-        imageGenerationEnabled: imageGenerationEnabled,
-        isBackgroundFlow: isBackgroundFlow,
-        modelUsesReasoning: modelUsesReasoning,
-        toolsEnabled:
-            toolIdsForApi.isNotEmpty ||
-            terminalIdForApi != null ||
-            (toolServers != null && toolServers.isNotEmpty) ||
-            imageGenerationEnabled ||
-            codeInterpreterEnabled,
-        isTemporary: isTemporary,
-        filterIds: selectedFilterIds.isNotEmpty ? selectedFilterIds : null,
-        ownsActiveConversation: () =>
-            activeOpenWebUiChatIdForMutation(ref, regenerationOwner) != null,
-        ownsPendingPlaceholder: ownsLiveRegenerationPlaceholder,
-        viaTether: viaTether,
-      );
+      // Keep the early socket handler only for a socket-driven session (a
+      // task-socket reply or the JSON-null reply whose content came over the
+      // socket). Any other transport carries its content in the HTTP response,
+      // so retire the early handler and let dispatch attach the real one.
+      if (earlySocketDispatchAttached &&
+          session.transport != ChatCompletionTransport.taskSocket &&
+          !session.isJsonNullRecovery) {
+        retireEarlySocketDispatch('transport-${session.transport.name}');
+      }
+      final bool attached;
+      if (earlySocketDispatchAttached) {
+        configureRemoteTaskMonitoring(ref: ref, session: session);
+        attached = true;
+      } else {
+        attached = await dispatchChatTransport(
+          ref: ref,
+          session: session,
+          assistantMessageId: assistantMessageId,
+          modelId: serverModelId,
+          modelItem: modelItem,
+          activeConversationId: regenerationOwner.chatId,
+          api: api!,
+          socketService: socketService,
+          workerManager: ref.read(workerManagerProvider),
+          webSearchEnabled: webSearchEnabled,
+          imageGenerationEnabled: imageGenerationEnabled,
+          isBackgroundFlow: isBackgroundFlow,
+          modelUsesReasoning: modelUsesReasoning,
+          toolsEnabled:
+              toolIdsForApi.isNotEmpty ||
+              terminalIdForApi != null ||
+              (toolServers != null && toolServers.isNotEmpty) ||
+              imageGenerationEnabled ||
+              codeInterpreterEnabled,
+          isTemporary: isTemporary,
+          filterIds: selectedFilterIds.isNotEmpty ? selectedFilterIds : null,
+          ownsActiveConversation: () =>
+              activeOpenWebUiChatIdForMutation(ref, regenerationOwner) != null,
+          ownsPendingPlaceholder: ownsLiveRegenerationPlaceholder,
+          viaTether: viaTether,
+        );
+      }
       if (!attached) {
         final ownerIsStillActive =
             activeOpenWebUiChatIdForMutation(ref, regenerationOwner) != null;
@@ -1820,7 +1907,16 @@ Future<void> regenerateMessage(
           regenerationPlaceholderForAttempt,
         );
       }
+    } catch (_) {
+      // Whatever left the regeneration here (a stopped or refused request, a
+      // lost placeholder) must not leave the early handler subscribed.
+      retireEarlySocketDispatch('regeneration-failed');
+      rethrow;
     } finally {
+      final postStartedHook = registeredPostStartedHook;
+      if (postStartedHook != null) {
+        api?.removeChatCompletionPostStartedHook(postStartedHook);
+      }
       regenSocketService?.stopBuffering(
         bufferedChatId,
         sessionId: socketSessionId,

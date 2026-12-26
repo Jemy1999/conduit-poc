@@ -20,6 +20,10 @@ final class ApiAuthTokenMirror extends Notifier<String?> {
   }
 }
 
+/// The most recently built API client, used to replay a request refused by an
+/// expired session after the provider rebuilt with the renewed one.
+ApiService? _latestApiService;
+
 // API Service provider with unified auth integration
 final apiServiceProvider = Provider<ApiService?>((ref) {
   // If reviewer mode is enabled, skip creating ApiService
@@ -63,7 +67,26 @@ final apiServiceProvider = Provider<ApiService?>((ref) {
           final authManager = ref.read(authStateManagerProvider.notifier);
           await authManager.onTokenInvalidated();
         },
+        onSessionRenewal: () {
+          // Open WebUI 0.14.3 refuses an expired short-lived session with a
+          // 401. Renew it from its refresh cookie so the request continues
+          // without a password prompt.
+          final authManager = ref.read(authStateManagerProvider.notifier);
+          return authManager.renewSsoSessionFromRefreshCookie();
+        },
+        onReplayRequest: (options) {
+          // The renewal commits a new session and the provider rebuilds a
+          // client; replay through whichever client owns the session now.
+          final current = _latestApiService ?? apiService;
+          return current.replayRefusedRequest(options);
+        },
       );
+      _latestApiService = apiService;
+      ref.onDispose(() {
+        if (identical(_latestApiService, apiService)) {
+          _latestApiService = null;
+        }
+      });
 
       // Set up callback for unified auth state manager
       // (legacy properties kept during transition)

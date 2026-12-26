@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
+
 import 'package:conduit_core/features/tether/tether_relay_failure.dart';
 
 /// The transport mode chosen by the server for a chat completion request.
@@ -87,15 +89,21 @@ final class ChatCompletionSession {
     this.byteStream,
     this.jsonPayload,
     this.abort,
+    this.isJsonNullRecovery = false,
   });
 
   /// Direct HTTP streamed completion.
+  ///
+  /// [isJsonNullRecovery] marks the empty stream of a saved chat whose reply
+  /// the server finished before answering with JSON null: the content came
+  /// (or is coming) over the socket, so the socket handler must stay attached.
   factory ChatCompletionSession.httpStream({
     required String messageId,
     String? sessionId,
     String? conversationId,
     required Stream<List<int>> byteStream,
     required Future<void> Function() abort,
+    bool isJsonNullRecovery = false,
   }) => ChatCompletionSession._(
     transport: ChatCompletionTransport.httpStream,
     messageId: messageId,
@@ -103,6 +111,7 @@ final class ChatCompletionSession {
     conversationId: conversationId,
     byteStream: byteStream,
     abort: abort,
+    isJsonNullRecovery: isJsonNullRecovery,
   );
 
   /// Task/socket-based completion where content arrives via WebSocket events.
@@ -196,6 +205,52 @@ final class ChatCompletionSession {
 
   /// Abort handle to cancel the active HTTP request.
   final Future<void> Function()? abort;
+
+  /// Whether this session's empty HTTP stream stands for a JSON-null reply
+  /// whose content arrives over the socket (see
+  /// [ChatCompletionSession.httpStream]).
+  final bool isJsonNullRecovery;
+}
+
+/// A chat completion POST that has already been dispatched.
+///
+/// On Open WebUI 0.14.3 with an active socket session the POST runs the whole
+/// generation before its HTTP headers arrive, pushing progress over the socket
+/// meanwhile. [responseFuture] resolves on headers, so the caller can register
+/// its socket handler (and consume buffered replay) before awaiting it.
+final class ChatCompletionPostHandle {
+  const ChatCompletionPostHandle({
+    required this.responseFuture,
+    required this.cancelToken,
+    required this.messageId,
+    required this.sessionId,
+    required this.conversationId,
+    required this.abort,
+    required this.classify,
+  });
+
+  /// The raw HTTP response future, resolving once the server sends headers.
+  /// Null when a held completion timed out waiting for its reply.
+  final Future<Response<ResponseBody>?> responseFuture;
+
+  /// The cancel token created for this POST, resolved once dispatch begins.
+  final Future<CancelToken> cancelToken;
+
+  /// The assistant message ID this request fills.
+  final String messageId;
+
+  /// The socket session carried by the request, if any.
+  final String? sessionId;
+
+  /// The conversation the request belongs to, if any.
+  final String? conversationId;
+
+  /// Cancels the POST and marks its send stopped.
+  final Future<void> Function() abort;
+
+  /// Decodes the HTTP response (including structured errors and retries) into
+  /// a typed [ChatCompletionSession].
+  final Future<ChatCompletionSession> Function() classify;
 }
 
 /// The server kept the message instead of answering it: Open WebUI 0.13.4

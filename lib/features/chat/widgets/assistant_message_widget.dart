@@ -361,10 +361,25 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
 
   Future<void> _handleFollowUpTap(String suggestion) async {
     final trimmed = suggestion.trim();
-    if (trimmed.isEmpty ||
-        widget.readOnly ||
-        _uiTreatsAsStreaming ||
-        !_responseCompleted) {
+    if (trimmed.isEmpty || widget.readOnly) {
+      return;
+    }
+    if (_uiTreatsAsStreaming || !_responseCompleted) {
+      // Never drop a tapped follow-up silently: say why it is waiting.
+      final message =
+          AppLocalizations.of(context)?.chatDataControlsResponseRunning ??
+          'A reply is still running. Stop it, then try again.';
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+      DebugLogger.log(
+        'follow-up-deferred-while-reply-running',
+        scope: 'chat/assistant',
+        data: {
+          'streaming': _uiTreatsAsStreaming,
+          'responseCompleted': _responseCompleted,
+        },
+      );
       return;
     }
     try {
@@ -381,6 +396,12 @@ class _AssistantMessageWidgetState extends ConsumerState<AssistantMessageWidget>
         scope: 'chat/assistant',
       );
       debugPrintStack(stackTrace: stack);
+      final message =
+          AppLocalizations.of(context)?.serverErrorGeneric ??
+          'Something went wrong. Please try again.';
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text(message)),
+      );
     }
   }
 

@@ -59,6 +59,21 @@ class ApiAuthInterceptor extends Interceptor {
   void Function(AuthFailureKind kind)? onAuthTokenInvalid;
   Future<void> Function()? onTokenInvalidated;
 
+  /// Renews an expired session so the refused request can be replayed once.
+  ///
+  /// Returns true when a fresh session committed; the request is then resent
+  /// with the new credentials. Null keeps the previous behavior: a refusal is
+  /// reported to [onAuthTokenInvalid] and no request is retried.
+  Future<bool> Function()? onSessionRenewal;
+
+  /// Re-issues a refused request through the client that now owns the renewed
+  /// session. The host supplies it so a provider rebuild retiring the old
+  /// client does not lose the replay.
+  Future<Response<dynamic>> Function(RequestOptions options)? replayRequest;
+
+  /// The client used to replay a refused request after a renewal.
+  Dio? dio;
+
   // Public endpoints that don't require authentication. The two-step sign-in
   // routes (Open WebUI 0.12) authenticate with the challenge token in their
   // body, before any session exists.
@@ -70,6 +85,9 @@ class ApiAuthInterceptor extends Interceptor {
     '/api/v1/auths/mfa/enroll/start',
     '/api/v1/auths/mfa/enroll/confirm',
     '/api/v1/auths/mfa/recover',
+    // Open WebUI 0.14.3 renews a browser session with its path-scoped
+    // `refresh_token` cookie, never the expired bearer this client carries.
+    '/api/v1/auths/sessions/refresh/browser',
   };
 
   // Public endpoints named by an OAuth provider. A browser sign-in asks the
@@ -447,21 +465,28 @@ class ApiAuthInterceptor extends Interceptor {
         requestToken == _authToken &&
         requestCookieSuppressed is bool &&
         requestCookieSuppressed == cookieCustomHeaderSuppressed;
+
+    // Silent renewal: a 401/403 on a required endpoint from Open WebUI itself
+    // (not a proxy page) is retried once after the session is renewed. The
+    // refresh endpoint's cookie renews a 0.14.3 browser session without a
+    // password prompt, so the request continues transparently.
+    final renewal = onSessionRenewal;
+    if (renewal != null &&
+        !suppressAuthFailureNotification &&
+        responseOwnsCurrentSession &&
+        (statusCode == 401 || statusCode == 403) &&
+        err.requestOptions.extra[_sessionRenewalRetryExtraKey] != true &&
+        _authModeFor(path) == _EndpointAuthMode.required &&
+        !_answeredWithWebPage(err)) {
+      unawaited(_renewAndReplay(err, renewal, handler));
+      return;
+    }
+
     if (statusCode case final code?
         when !suppressAuthFailureNotification &&
             responseOwnsCurrentSession &&
             (code == 401 || code == 403)) {
-      _handleAuthorizationError(
-        path: path,
-        statusCode: code,
-        // Open WebUI answers its API with JSON, its refusals included: a web
-        // page is something in front of it.
-        kind: switch (err.response) {
-          final response? when answeredWithWebPage(response.headers) =>
-            AuthFailureKind.proxyPage,
-          _ => AuthFailureKind.sessionRejected,
-        },
-      );
+      _reportAuthorizationError(err, path, code);
     } else if (statusCode case final code?
         when !suppressAuthFailureNotification &&
             responseOwnsCurrentSession &&
@@ -479,6 +504,76 @@ class ApiAuthInterceptor extends Interceptor {
     }
 
     handler.next(err);
+  }
+
+  static const String _sessionRenewalRetryExtraKey =
+      'conduit.api.session_renewal_retry';
+
+  bool _answeredWithWebPage(DioException err) =>
+      switch (err.response) {
+        final response? when answeredWithWebPage(response.headers) => true,
+        _ => false,
+      };
+
+  void _reportAuthorizationError(DioException err, String path, int code) {
+    _handleAuthorizationError(
+      path: path,
+      statusCode: code,
+      // Open WebUI answers its API with JSON, its refusals included: a web
+      // page is something in front of it.
+      kind: _answeredWithWebPage(err)
+          ? AuthFailureKind.proxyPage
+          : AuthFailureKind.sessionRejected,
+    );
+  }
+
+  /// Renews the session and replays [err]'s request once with the fresh
+  /// credentials. Reports the refusal and forwards [err] when renewal fails.
+  Future<void> _renewAndReplay(
+    DioException err,
+    Future<bool> Function() renewal,
+    ErrorInterceptorHandler handler,
+  ) async {
+    final request = err.requestOptions;
+    bool renewed = false;
+    try {
+      renewed = await renewal();
+    } catch (error) {
+      DebugLogger.warning(
+        'session-renewal-failed: $error',
+        scope: 'auth/interceptor',
+      );
+    }
+    final client = dio;
+    final replay = replayRequest;
+    if (!renewed || (client == null && replay == null)) {
+      final code = err.response?.statusCode;
+      if (code == 401 || code == 403) {
+        _reportAuthorizationError(err, _endpointPath(request.path), code);
+      }
+      handler.next(err);
+      return;
+    }
+    if (request.data is FormData) {
+      // A multipart body streams once: it can be sent again only by its
+      // caller, which holds the fresh session this renewal committed.
+      handler.next(err);
+      return;
+    }
+    final retryOptions = request.copyWith(
+      extra: <String, dynamic>{
+        ...request.extra,
+        _sessionRenewalRetryExtraKey: true,
+      },
+    );
+    try {
+      final response = replay != null
+          ? await replay(retryOptions)
+          : await client!.fetch<dynamic>(retryOptions);
+      handler.resolve(response);
+    } catch (error) {
+      handler.next(error is DioException ? error : err);
+    }
   }
 
   /// Whether this client carries a reverse-proxy session cookie.

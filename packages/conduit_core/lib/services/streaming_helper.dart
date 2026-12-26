@@ -3973,13 +3973,22 @@ ActiveChatStream attachUnifiedChunkedStreaming({
               metadataStatus: statusUpdate.toJson(),
               storeMetadataStatus: true,
             );
-          } catch (_) {}
+          } catch (error, stackTrace) {
+            DebugLogger.warning(
+              'status-update-parse-failed: $error',
+              scope: 'streaming/helper',
+              data: {'eventType': type.toString()},
+            );
+          }
           if (type == 'context_compaction') applyCompactionSummary(statusMap);
         }
-      } else if (type == 'chat:tasks:cancel') {
+      } else if (type == 'chat:tasks:cancel' ||
+          type == 'chat:runs:cancel') {
+        // Open WebUI 0.14.3 emits chat:runs:cancel for a cancelled run.
+        final cancelEventType = type.toString();
         final targetId = resolveTargetMessageIdForStream(
           messageId,
-          eventType: 'chat:tasks:cancel',
+          eventType: cancelEventType,
           incomingSessionId: incomingSessionId,
           allowBindingForeignMessage: true,
         );
@@ -4551,7 +4560,15 @@ ActiveChatStream attachUnifiedChunkedStreaming({
           );
         }
       }
-    } catch (_) {}
+    } catch (error, stackTrace) {
+      DebugLogger.error(
+        'chat-event-handler-failed',
+        scope: 'streaming/helper',
+        error: error,
+        stackTrace: stackTrace,
+        data: {'eventType': type?.toString()},
+      );
+    }
   }
 
   void channelEventsHandler(
@@ -4591,7 +4608,15 @@ ActiveChatStream attachUnifiedChunkedStreaming({
           );
         }
       }
-    } catch (_) {}
+    } catch (error, stackTrace) {
+      DebugLogger.error(
+        'channel-event-handler-failed',
+        scope: 'streaming/helper',
+        error: error,
+        stackTrace: stackTrace,
+        data: {'eventType': type?.toString()},
+      );
+    }
   }
 
   // Register socket handlers directly. Events buffered before registration
