@@ -1515,6 +1515,26 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final body = _buildBody(l10n);
+
+    // A hidden auto-login shows nothing at all: no title bar, no buttons, no
+    // loading overlay. The WKWebView still lives in the tree at full screen
+    // size so onLoadStop, JS auto-fill and cookie capture keep working.
+    // Errors and the 45s timeout fall back to the visible scaffold.
+    if (widget.hidden &&
+        _error == null &&
+        !_hiddenTimedOut &&
+        !_hiddenCompleted) {
+      return Transform.translate(
+        offset: const Offset(0, 20000),
+        child: Opacity(
+          opacity: 0,
+          child: IgnorePointer(
+            child: SizedBox.expand(child: body),
+          ),
+        ),
+      );
+    }
 
     return ConnectionWebAuthScaffold(
       title: l10n.sso,
@@ -1523,7 +1543,7 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
           ? () => Navigator.of(context).maybePop(false)
           : () => context.pop(),
       onRefresh: _controller == null ? null : _refresh,
-      body: _buildBody(l10n),
+      body: body,
     );
   }
 
@@ -1577,21 +1597,6 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
         if (_isLoading) _buildLoadingOverlay(l10n),
       ],
     );
-    // Keep the WKWebView mounted with a real full-screen layout size: Offstage
-    // or Visibility(false) would collapse it and break onLoadStop / JS / DOM
-    // visibility checks. A transparent, off-screen translated subtree stays
-    // laid out while the user sees nothing until success or fallback.
-    if (widget.hidden && !_hiddenTimedOut && !_hiddenCompleted) {
-      return Transform.translate(
-        offset: const Offset(0, 20000),
-        child: Opacity(
-          opacity: 0,
-          child: IgnorePointer(
-            child: SizedBox.expand(child: webView),
-          ),
-        ),
-      );
-    }
     return webView;
   }
 

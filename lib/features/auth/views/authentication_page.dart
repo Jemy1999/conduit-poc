@@ -1114,19 +1114,19 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
       children: [
         AuthGroupedTextField(
           controller: _ssoEmailController,
-          label: l10n.usernameOrEmail,
-          placeholder: l10n.authEmailPlaceholder,
-          semanticLabel: l10n.usernameOrEmail,
-          keyboardType: TextInputType.emailAddress,
+          label: 'SSO 账号',
+          placeholder: '请输入 SSO 账号',
+          semanticLabel: 'SSO 账号',
+          keyboardType: TextInputType.text,
           textInputAction: TextInputAction.next,
           autofillHints: const [AutofillHints.username, AutofillHints.email],
           onSubmitted: (_) => FocusScope.of(context).nextFocus(),
         ),
         AuthGroupedTextField(
           controller: _ssoPasswordController,
-          label: l10n.password,
-          placeholder: l10n.authFieldRequired,
-          semanticLabel: l10n.password,
+          label: 'SSO 密码',
+          placeholder: '请输入 SSO 密码',
+          semanticLabel: 'SSO 密码',
           obscureText: _obscureSsoPassword,
           textInputAction: TextInputAction.go,
           autofillHints: const [AutofillHints.password],
@@ -1384,17 +1384,17 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
     );
   }
 
-  /// Saved IdP email/password used to fill the SSO WebView login form.
+  /// Saved IdP account/password used to fill the SSO WebView login form.
   Widget _buildSsoCredentialsFields(AppLocalizations l10n) {
     return Column(
       key: const ValueKey<String>('sso_credentials_form'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AccessibleFormField(
-          label: l10n.usernameOrEmail,
-          hint: l10n.usernameOrEmailHint,
+          label: 'SSO 账号',
+          hint: '请输入 SSO 账号',
           controller: _ssoEmailController,
-          keyboardType: TextInputType.emailAddress,
+          keyboardType: TextInputType.text,
           textInputAction: TextInputAction.next,
           autocorrect: false,
           onSubmitted: (_) => FocusScope.of(context).nextFocus(),
@@ -1402,8 +1402,8 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
         ),
         const SizedBox(height: Spacing.lg),
         AccessibleFormField(
-          label: l10n.password,
-          hint: l10n.passwordHint,
+          label: 'SSO 密码',
+          hint: '请输入 SSO 密码',
           controller: _ssoPasswordController,
           obscureText: _obscureSsoPassword,
           textInputAction: TextInputAction.done,
