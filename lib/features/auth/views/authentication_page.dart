@@ -1114,9 +1114,9 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
       children: [
         AuthGroupedTextField(
           controller: _ssoEmailController,
-          label: 'SSO 账号',
-          placeholder: '请输入 SSO 账号',
-          semanticLabel: 'SSO 账号',
+          label: '账号',
+          placeholder: '请输入账号',
+          semanticLabel: '账号',
           keyboardType: TextInputType.text,
           textInputAction: TextInputAction.next,
           autofillHints: const [AutofillHints.username, AutofillHints.email],
@@ -1124,9 +1124,9 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
         ),
         AuthGroupedTextField(
           controller: _ssoPasswordController,
-          label: 'SSO 密码',
-          placeholder: '请输入 SSO 密码',
-          semanticLabel: 'SSO 密码',
+          label: '密码',
+          placeholder: '请输入密码',
+          semanticLabel: '密码',
           obscureText: _obscureSsoPassword,
           textInputAction: TextInputAction.go,
           autofillHints: const [AutofillHints.password],
@@ -1247,7 +1247,7 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
       label: _ssoSetUpOnly
           ? l10n.browserSignInSetUp
           : sso
-          ? l10n.signInContinueWithSso
+          ? 'SSO 登录'
           : l10n.continueButton,
       busyLabel: l10n.signingIn,
       busy: _isSigningIn,
@@ -1391,8 +1391,8 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AccessibleFormField(
-          label: 'SSO 账号',
-          hint: '请输入 SSO 账号',
+          label: '账号',
+          hint: '请输入账号',
           controller: _ssoEmailController,
           keyboardType: TextInputType.text,
           textInputAction: TextInputAction.next,
@@ -1402,8 +1402,8 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
         ),
         const SizedBox(height: Spacing.lg),
         AccessibleFormField(
-          label: 'SSO 密码',
-          hint: '请输入 SSO 密码',
+          label: '密码',
+          hint: '请输入密码',
           controller: _ssoPasswordController,
           obscureText: _obscureSsoPassword,
           textInputAction: TextInputAction.done,
@@ -1880,7 +1880,7 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
         case AuthMode.ldap:
           buttonText = l10n.signInWithLdap;
         case AuthMode.sso:
-          buttonText = l10n.signInWithSso;
+          buttonText = 'SSO 登录';
       }
     }
 

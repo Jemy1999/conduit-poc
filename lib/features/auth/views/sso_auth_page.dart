@@ -229,6 +229,32 @@ String ssoAutoFillPageKey(String url) {
   return '${uri.origin}${uri.path}';
 }
 
+/// JavaScript that clicks the configured SSO provider button on `/auth`.
+///
+/// The button is a `button` whose text contains the provider name
+/// ("Continue with 爱上学"). A `window` flag keyed by origin + pathname keeps
+/// one click per loaded page. Returns a short status token, never a credential.
+@visibleForTesting
+String ssoContinueWithProviderScript() => '''
+(function() {
+  var submittedKey = '__conduitSsoProviderClickSubmitted';
+  var pageKey = location.origin + location.pathname;
+  if (window[submittedKey] === pageKey) return 'already';
+  var buttons = document.querySelectorAll('button');
+  for (var i = 0; i < buttons.length; i++) {
+    var text = (buttons[i].innerText || buttons[i].textContent || '')
+        .replace(/\\s+/g, '')
+        .toLowerCase();
+    if (text.indexOf('爱上学') >= 0) {
+      window[submittedKey] = pageKey;
+      buttons[i].click();
+      return 'submitted';
+    }
+  }
+  return 'missing-button';
+})()
+''';
+
 /// JavaScript that fills and submits the Vue IdP login form once.
 ///
 /// Credentials are serialized with [jsonEncode] so quotes, backslashes and
@@ -443,8 +469,8 @@ String? ssoServerVersion(
 class SsoAuthPage extends ConsumerStatefulWidget {
   final ServerConfig? serverConfig;
 
-  /// Runs the WebView off-screen and transparently while auto-login proceeds,
-  /// falling back to a visible page on error or timeout.
+  /// Covers the on-screen WebView with an opaque in-app overlay while
+  /// auto-login proceeds, falling back to a visible page on error or timeout.
   final bool hidden;
 
   const SsoAuthPage({super.key, this.serverConfig, this.hidden = false});
@@ -471,6 +497,7 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
   SsoCredentials? _ssoCredentials;
   int _autoFillGeneration = 0;
   String? _autoFillSubmittedPage;
+  bool _providerClickSubmitted = false;
   Timer? _hiddenTimeout;
   bool _hiddenTimedOut = false;
   bool _hiddenCompleted = false;
@@ -483,9 +510,15 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
   void initState() {
     super.initState();
     if (widget.hidden) {
-      _hiddenTimeout = Timer(const Duration(seconds: 45), () {
-        if (mounted && !_tokenCaptured && !_hiddenCompleted) {
+      _hiddenTimeout = Timer(const Duration(seconds: 60), () {
+        if (mounted &&
+            _error == null &&
+            !_tokenCaptured &&
+            !_hiddenCompleted) {
           setState(() => _hiddenTimedOut = true);
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(content: Text('自动登录超时，可手动完成或返回重试')),
+          );
         }
       });
     }
@@ -633,6 +666,7 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
   void _resetSsoAutoFillLock() {
     _autoFillGeneration++;
     _autoFillSubmittedPage = null;
+    _providerClickSubmitted = false;
   }
 
   /// Schedules bounded IdP form probes after `onLoadStop`.
@@ -657,6 +691,61 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
           attempt: index + 1,
           delay: Duration(milliseconds: ssoAutoFillRetryDelaysMs[index]),
         ),
+      );
+    }
+  }
+
+  /// Clicks the SSO provider button on the trusted server's `/auth` page so
+  /// hidden auto-login reaches the IdP without the user seeing or tapping it.
+  void _scheduleSsoProviderClick(String url) {
+    final serverUrl = _serverUrl;
+    if (!widget.hidden || serverUrl == null || _providerClickSubmitted) return;
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        !uri.path.endsWith('/auth') ||
+        !webViewUrlHasTrustedServerOrigin(url, serverUrl)) {
+      return;
+    }
+    final generation = ++_autoFillGeneration;
+    for (var index = 0; index < ssoAutoFillRetryDelaysMs.length; index++) {
+      unawaited(
+        _runSsoProviderClickAttempt(
+          url: url,
+          generation: generation,
+          attempt: index + 1,
+          delay: Duration(milliseconds: ssoAutoFillRetryDelaysMs[index]),
+        ),
+      );
+    }
+  }
+
+  Future<void> _runSsoProviderClickAttempt({
+    required String url,
+    required int generation,
+    required int attempt,
+    required Duration delay,
+  }) async {
+    await Future<void>.delayed(delay);
+    if (!mounted || generation != _autoFillGeneration) return;
+    if (_tokenCaptured || _sessionResetInProgress || _error != null) return;
+    final controller = _controller;
+    if (_providerClickSubmitted || controller == null) return;
+    try {
+      final result = await controller.evaluateJavascript(
+        source: ssoContinueWithProviderScript(),
+      );
+      final status = result?.toString() ?? 'unknown';
+      DebugLogger.log(
+        'sso-provider-click-result',
+        scope: 'auth/sso',
+        data: {'status': status, 'attempt': attempt},
+      );
+      if (status == 'submitted') _providerClickSubmitted = true;
+    } catch (error) {
+      DebugLogger.warning(
+        'sso-provider-click-failed: $error',
+        scope: 'auth/sso',
+        data: {'attempt': attempt},
       );
     }
   }
@@ -765,6 +854,7 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
     // With saved credentials, try to fill and submit the IdP login form while
     // keeping the WebView usable if the form is absent or slow to render.
     _scheduleSsoAutoFill(url);
+    _scheduleSsoProviderClick(url);
 
     final uri = Uri.parse(url);
 
@@ -1517,21 +1607,46 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
     final l10n = AppLocalizations.of(context)!;
     final body = _buildBody(l10n);
 
-    // A hidden auto-login shows nothing at all: no title bar, no buttons, no
-    // loading overlay. The WKWebView still lives in the tree at full screen
-    // size so onLoadStop, JS auto-fill and cookie capture keep working.
-    // Errors and the 45s timeout fall back to the visible scaffold.
+    // Keep the WKWebView on-screen at full size and opacity 1 so WebKit does
+    // not suspend its rendering or JS, and cover it with an opaque in-app
+    // overlay. Errors and the 60s timeout remove the overlay and reveal the
+    // visible scaffold so the user can finish or retry manually.
     if (widget.hidden &&
         _error == null &&
         !_hiddenTimedOut &&
         !_hiddenCompleted) {
-      return Transform.translate(
-        offset: const Offset(0, 20000),
-        child: Opacity(
-          opacity: 0,
-          child: IgnorePointer(
-            child: SizedBox.expand(child: body),
-          ),
+      final theme = Theme.of(context);
+      return SizedBox.expand(
+        child: Stack(
+          children: [
+            body,
+            Positioned.fill(
+              child: Container(
+                color: theme.scaffoldBackgroundColor,
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator.adaptive(
+                          strokeWidth: 2,
+                        ),
+                      ),
+                      const SizedBox(height: Spacing.md),
+                      Text(
+                        '正在登录…',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurface,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       );
     }

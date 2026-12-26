@@ -881,6 +881,20 @@ void main() {
     });
   });
 
+  group('ssoContinueWithProviderScript', () {
+    test('clicks the 爱上学 button once per page without credentials', () {
+      final script = ssoContinueWithProviderScript();
+      check(script).contains("document.querySelectorAll('button')");
+      check(script).contains('爱上学');
+      check(script).contains('__conduitSsoProviderClickSubmitted');
+      check(script).contains('submitted');
+      check(script).contains('missing-button');
+      check(script).contains('already');
+      expect(script, isNot(contains('console.log')));
+      expect(script, isNot(contains('password')));
+    });
+  });
+
   group('SsoCredentialsStore', () {
     test('saves, loads and clears credentials by server key', () async {
       final storage = InMemorySecureKeyValueStore();
