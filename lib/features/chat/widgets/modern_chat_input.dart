@@ -1285,6 +1285,13 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     if (!files.every(
       (file) => file.status == FileUploadStatus.completed,
     )) {
+      if (mounted) {
+        AdaptiveSnackBar.show(
+          context,
+          message: '附件尚未上传完成，请稍候再试',
+          type: AdaptiveSnackBarType.info,
+        );
+      }
       return;
     }
 
@@ -1906,6 +1913,13 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
   ) async {
     final media = ref.read(mediaUploadControllerProvider);
     if (_sendingDraft) {
+      if (mounted) {
+        AdaptiveSnackBar.show(
+          context,
+          message: '正在提交上一条消息，请稍候…',
+          type: AdaptiveSnackBarType.info,
+        );
+      }
       unawaited(media.releaseSentAttachments(files));
       return;
     }
@@ -1952,11 +1966,25 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     // The turn goes to whichever chat is active when it is sent, so the chat
     // the user composed in must still be it.
     if (!sameAccount() || !chatMutationTokenStillActive(ref, owner.chat)) {
+      if (mounted) {
+        AdaptiveSnackBar.show(
+          context,
+          message: '当前会话已切换或正在准备，请重试',
+          type: AdaptiveSnackBarType.info,
+        );
+      }
       return;
     }
     final wireText = _outgoingText();
     if (!draftHasSendableContent(wireText, files.attachments) ||
         !widget.enabled) {
+      if (mounted) {
+        AdaptiveSnackBar.show(
+          context,
+          message: '当前无法发送，请稍后重试',
+          type: AdaptiveSnackBarType.info,
+        );
+      }
       return;
     }
     // Edits made after this point belong to a newer draft.
@@ -1973,6 +2001,13 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
               .map((item) => item.id)
               .toList();
     if (!sameAccount() || !chatMutationTokenStillActive(ref, owner.chat)) {
+      if (mounted) {
+        AdaptiveSnackBar.show(
+          context,
+          message: '当前会话已切换或正在准备，请重试',
+          type: AdaptiveSnackBarType.info,
+        );
+      }
       return;
     }
     final committed = await send(
@@ -7140,6 +7175,12 @@ class _ModernChatInputState extends ConsumerState<ModernChatInput>
     final raw = _pttText.toString();
     _finishPtt(cancel: cancel);
     if (cancel || raw.trim().isEmpty || !mounted) return;
+    // 松手后立即给出可见反馈，避免识别与提交期间界面毫无反应。
+    AdaptiveSnackBar.show(
+      context,
+      message: '正在提交语音消息…',
+      type: AdaptiveSnackBarType.info,
+    );
     // 致学超脑AI：raw 已是纠错后的累积全文，不再重复纠错以免失真。
     // 任务1：写入控制器后走 PTT 专用发送链路，确保真正作为用户消息送出。
     _controller.text = raw.trim();

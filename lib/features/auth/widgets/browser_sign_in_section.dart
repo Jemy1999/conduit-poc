@@ -7,11 +7,9 @@ import '../../../shared/theme/theme_extensions.dart';
 import '../../../shared/widgets/conduit_components.dart';
 import '../../../shared/widgets/platform_ui/vocabulary.dart';
 
-/// The SSO method of the sign-in page: what signing in through the system
-/// browser (where passkeys and security keys work) or the in-app page does,
-/// and the ways to recover from a failure. The sign-in button itself is the
-/// page's, and signs in through the browser once the server's settings set
-/// it up.
+/// The SSO method of the sign-in page: what signing in through the in-app
+/// SSO WebView does, and the ways to recover from a failure. The sign-in
+/// button itself is the page's and always uses the in-app WebView.
 class BrowserSignInSection extends StatelessWidget {
   const BrowserSignInSection({
     super.key,
@@ -91,7 +89,7 @@ class BrowserSignInSection extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    l10n.browserSignInContinueSubtitle,
+                    '使用应用内 SSO 自动登录',
                     key: const ValueKey<String>('sso_form'),
                     style: theme.bodyMedium?.copyWith(color: theme.textPrimary),
                   ),

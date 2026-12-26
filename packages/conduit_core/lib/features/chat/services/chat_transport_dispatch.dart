@@ -438,15 +438,11 @@ Future<bool> dispatchChatTransport({
   // Prefer the live socket session ID over the one stored in the session
   // (the latter may be null when the socket was disconnected at send time).
   //
-  // Resume forces a null session ID: upstream `chat:completion` envelopes for
-  // an in-flight chat carry no `session_id`, and the server's `message_id` may
-  // differ from the local placeholder id. A null session keeps
-  // `matchesCurrentStreamSession` permissive so the helper binds the foreign
-  // `message_id` by `chat_id` (`allowBindingForeignMessage`). Leaking the live
-  // socket session id here would reject those foreign-session events.
-  final effectiveSessionId = isResume
-      ? null
-      : (socketService?.sessionId ?? session.sessionId);
+  // Bind to the live socket session even on resume: 0.14.3 emits `status` and
+  // `response:completion` events carrying only `session_id` and a server-owned
+  // `message_id`, so a null session would make SocketService._shouldDeliver
+  // reject them. The helper's chat-scope guard prevents cross-chat delivery.
+  final effectiveSessionId = socketService?.sessionId ?? session.sessionId;
 
   // 5. Attach streaming
   final activeStream = attachUnifiedChunkedStreaming(

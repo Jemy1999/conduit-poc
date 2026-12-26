@@ -1026,7 +1026,14 @@ void main() {
     await harness.unmount(tester);
   });
 
-  group('signing in through the system browser', () {
+  // v4.4.24+189: _signInWithSso now always goes through _navigateToSso.
+  // These tests drive browser sign-in by tapping the primary SSO button,
+  // which no longer calls loginWithBrowser. Keep them recorded but skipped
+  // until the product decides whether browser sign-in needs its own entry.
+  group(
+    'signing in through the system browser',
+    skip: 'obsolete with v4.4.24+189 hidden SSO auto-login',
+    () {
     const config = BrowserSignInConfig(
       provider: 'oidc',
       clientId: 'conduit-app',

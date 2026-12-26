@@ -1528,11 +1528,12 @@ Future<void> _sendMessageInternal(
         admitted: admittedToolServers,
       );
 
-      // Open WebUI 0.14.3 runs a socket-bound completion inside the POST and
-      // streams progress over the socket before the HTTP response arrives.
-      // Register the socket handler as soon as the POST is dispatched so the
-      // buffered replay is consumed live instead of at HTTP completion.
-      if (socketSessionId != null && serverCompletesOverSocketDuringPost(ref)) {
+      // With a live socket, attach the socket handler as soon as the POST is
+      // dispatched. 0.14.3 runs generation inside the POST and pushes progress
+      // before its HTTP response arrives; older servers answer with an SSE or
+      // json stream, and the transport check below retires this early handler
+      // so the regular dispatch takes over without duplicate rendering.
+      if (socketSessionId != null) {
         final earlyModelUsesReasoning = _modelUsesReasoning(selectedModel.id);
         final earlyBackgroundFlow =
             isBackgroundToolsFlowPre ||

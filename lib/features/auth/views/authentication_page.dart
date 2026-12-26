@@ -16,6 +16,7 @@ import 'package:conduit_core/services/api_service.dart';
 
 import '../../../core/auth/sso_credentials_store.dart'
     show SsoCredentials, SsoCredentialsStore, ssoCredentialsKeyFor;
+import '../../../shared/services/app_package_info.dart';
 import '../../../shared/services/input_validation_service.dart';
 import '../../../shared/services/navigation_service.dart';
 import '../../../core/services/haptic_service.dart';
@@ -45,6 +46,7 @@ import '../utils/browser_sign_in_messages.dart';
 import '../widgets/browser_sign_in_section.dart';
 import '../widgets/browser_sign_in_settings_sheet.dart';
 import '../widgets/openwebui_two_step_form.dart';
+import 'sso_auth_page.dart';
 
 /// Authentication mode options
 enum AuthMode {
@@ -144,6 +146,7 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
 
   bool _obscurePassword = true;
   bool _obscureSsoPassword = true;
+  bool _rememberSsoPassword = true;
   Timer? _ssoCredentialsSaveDebounce;
   int _ssoCredentialsGeneration = 0;
   SsoCredentials? _savedSsoCredentials;
@@ -347,8 +350,9 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
     if (_browserConfigured) {
       // Browser sign-in was set up for this server: that is how it signs in.
       _authMode = AuthMode.sso;
-    } else if (_hasSsoEnabled && _oauthProviders.enabledProviders.length == 1) {
-      // If only one SSO provider, that's probably the intended method
+    } else if (_hasSsoEnabled) {
+      // SSO is the default whenever the server offers it; manual tab switches
+      // still override this for the rest of this page's lifetime.
       _authMode = AuthMode.sso;
     } else if (_hasLoginFormEnabled) {
       _authMode = AuthMode.credentials;
@@ -409,6 +413,7 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
   }
 
   void _scheduleSsoCredentialsSave() {
+    if (!_rememberSsoPassword) return;
     _ssoCredentialsSaveDebounce?.cancel();
     _ssoCredentialsSaveDebounce = Timer(
       const Duration(milliseconds: 500),
@@ -416,10 +421,21 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
     );
   }
 
-  Future<void> _persistSsoCredentials() async {
+  Future<void> _setRememberSsoPassword(bool value) async {
+    setState(() => _rememberSsoPassword = value);
+    if (!value) {
+      await _clearSsoCredentials();
+    } else {
+      await _persistSsoCredentials();
+    }
+  }
+
+  /// Returns true only when the credentials were actually persisted.
+  Future<bool> _persistSsoCredentials() async {
+    if (!_rememberSsoPassword) return false;
     final email = _ssoEmailController.text.trim();
     final password = _ssoPasswordController.text;
-    if (email.isEmpty || password.isEmpty) return;
+    if (email.isEmpty || password.isEmpty) return false;
     final generation = ++_ssoCredentialsGeneration;
     final credentials = SsoCredentials(email: email, password: password);
     _savedSsoCredentials = credentials;
@@ -432,7 +448,12 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
         _ssoEmailController.text.trim().isEmpty &&
         _ssoPasswordController.text.isEmpty) {
       await store.clear(_ssoCredentialsStorageKey);
+      return false;
     }
+    final stored = await store.load(_ssoCredentialsStorageKey);
+    return stored != null &&
+        stored.email == email &&
+        stored.password == password;
   }
 
   Future<void> _clearSsoCredentials() async {
@@ -802,6 +823,30 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
       child: UtilityPageScaffold.auth(
         title: l10n.signIn,
         largeTitle: true,
+        largeTitleHeader: Padding(
+          padding: const EdgeInsets.only(bottom: Spacing.md),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Semantics(
+                header: true,
+                child: Text(
+                  '致学超脑AI',
+                  style: AppTypography.displayLargeStyle.copyWith(
+                    color: context.conduitTheme.textPrimary,
+                  ),
+                ),
+              ),
+              const SizedBox(height: Spacing.xs),
+              Text(
+                l10n.signIn,
+                style: AppTypography.titleMediumStyle.copyWith(
+                  color: context.conduitTheme.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
         backNavigation: backNavigation,
         bottomAction: twoStep == null
             ? (cupertino
@@ -835,6 +880,8 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
                 const SizedBox(height: Spacing.xl),
                 _buildAuthForm(),
               ],
+              const SizedBox(height: Spacing.lg),
+              _buildVersionLabel(),
             ],
           ),
         ),
@@ -874,7 +921,23 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
           ],
           _buildCupertinoAuthForm(l10n),
         ],
+        const SizedBox(height: Spacing.lg),
+        _buildVersionLabel(),
       ],
+    );
+  }
+
+  /// Small, unobtrusive build version read from platform package info.
+  Widget _buildVersionLabel() {
+    final version = ref.watch(packageInfoProvider).value?.version;
+    if (version == null || version.isEmpty) return const SizedBox.shrink();
+    return Center(
+      child: Text(
+        'v$version',
+        style: const TextStyle(fontSize: 11).copyWith(
+          color: context.conduitTheme.textTertiary,
+        ),
+      ),
     );
   }
 
@@ -894,8 +957,8 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
             size: 30,
           ),
           title: host,
-          subtitle: l10n.backendChooserOpenWebUITitle,
-          semanticLabel: '${l10n.backendChooserOpenWebUITitle}. $address',
+          subtitle: '超脑 AI 服务器地址',
+          semanticLabel: '超脑 AI 服务器地址. $address',
           verticalPadding: Spacing.sm,
           trailing: changeServer == null
               ? null
@@ -1042,13 +1105,48 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
       footer: _browserOpen
           ? l10n.browserSignInWaiting
           : [
-              if (configured) l10n.browserSignInContinueSubtitle,
+              if (configured) '使用应用内 SSO 自动登录',
               _ssoSubtitle(l10n),
               if (configured && address?.scheme.toLowerCase() == 'http')
                 l10n.browserSignInHttpWarning,
             ].join('\n'),
       error: error,
       children: [
+        AuthGroupedTextField(
+          controller: _ssoEmailController,
+          label: l10n.usernameOrEmail,
+          placeholder: l10n.authEmailPlaceholder,
+          semanticLabel: l10n.usernameOrEmail,
+          keyboardType: TextInputType.emailAddress,
+          textInputAction: TextInputAction.next,
+          autofillHints: const [AutofillHints.username, AutofillHints.email],
+          onSubmitted: (_) => FocusScope.of(context).nextFocus(),
+        ),
+        AuthGroupedTextField(
+          controller: _ssoPasswordController,
+          label: l10n.password,
+          placeholder: l10n.authFieldRequired,
+          semanticLabel: l10n.password,
+          obscureText: _obscureSsoPassword,
+          textInputAction: TextInputAction.go,
+          autofillHints: const [AutofillHints.password],
+          onSubmitted: (_) => _submitFromKeyboard(),
+          trailing: _buildSsoVisibilityToggle(l10n),
+        ),
+        AuthGroupedSwitchRow(
+          title: '记住密码',
+          value: _rememberSsoPassword,
+          onChanged: _setRememberSsoPassword,
+        ),
+        if (_ssoEmailController.text.isNotEmpty ||
+            _ssoPasswordController.text.isNotEmpty ||
+            _savedSsoCredentials != null)
+          AuthGroupedRow(
+            key: const ValueKey<String>('sso-credentials-clear'),
+            title: '清除已保存账号密码',
+            titleColor: theme.error,
+            onTap: _clearSsoCredentials,
+          ),
         if (configured && _browserFailure == BrowserSignInFailure.userNotFound)
           action('browser-sign-in-retry', l10n.retry, _retryBrowserSignIn),
         if (_offersInAppAfterBrowserFailure)
@@ -1068,6 +1166,16 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
     );
   }
 
+  Widget _buildSsoVisibilityToggle(AppLocalizations l10n) {
+    return AuthPasswordVisibilityButton(
+      key: const ValueKey<String>('sso-password-visibility'),
+      obscured: _obscureSsoPassword,
+      label: _obscureSsoPassword ? l10n.showPassword : l10n.hidePassword,
+      onPressed: () =>
+          setState(() => _obscureSsoPassword = !_obscureSsoPassword),
+    );
+  }
+
   void _submitFromKeyboard() {
     if (!_canSubmit) return;
     if (_authMode == AuthMode.sso) {
@@ -1076,10 +1184,6 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
       _signIn();
     }
   }
-
-  /// The SSO method signs in through the browser when it is set up for this
-  /// server.
-  bool get _ssoInBrowser => _authMode == AuthMode.sso && _browserConfigured;
 
   /// The in-app page is offered beside browser sign-in only once the browser
   /// failed in a way its message says the in-app page gets around.
@@ -1109,13 +1213,12 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
     // Persist first so the in-app SSO page always sees the latest credentials
     // when it loads them from the store.
     await _persistSsoCredentials();
-    if (_ssoInBrowser) {
-      unawaited(_signInWithBrowser());
-    } else if (_ssoSetUpOnly) {
-      unawaited(_openBrowserSignInSettings());
-    } else {
-      unawaited(_navigateToSso());
+    if (_ssoSetUpOnly) {
+      await _openBrowserSignInSettings();
+      return;
     }
+    // Always use the hidden WebView auto-login instead of the system browser.
+    await _navigateToSso();
   }
 
   Widget _buildVisibilityToggle(AppLocalizations l10n) {
@@ -1724,10 +1827,27 @@ class _AuthenticationPageState extends ConsumerState<AuthenticationPage> {
       return;
     }
 
-    // Ensure the SSO page reads the latest saved IdP credentials.
+    // Hide the WebView only when the credentials really are in the store;
+    // otherwise show the page so the user can sign in manually.
     _ssoCredentialsSaveDebounce?.cancel();
-    await _persistSsoCredentials();
-    await context.pushNamed(RouteNames.ssoAuth, extra: _serverConfig);
+    final canAutoFill = await _persistSsoCredentials();
+    if (_hasWebViewSso && canAutoFill) {
+      // Hidden WebView keeps the WKWebView mounted with a real layout size so
+      // onLoadStop, JS auto-fill and cookie capture run without showing the
+      // IdP page. It falls back to a visible page on error or timeout.
+      await showGeneralDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        barrierColor: Colors.transparent,
+        routeSettings: const RouteSettings(name: 'conduitHiddenSso'),
+        pageBuilder: (_, __, ___) => SsoAuthPage(
+          serverConfig: _serverConfig,
+          hidden: true,
+        ),
+      );
+    } else {
+      await context.pushNamed(RouteNames.ssoAuth, extra: _serverConfig);
+    }
     if (mounted) setState(() => _isSigningIn = false);
   }
 

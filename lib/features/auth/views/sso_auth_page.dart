@@ -443,7 +443,11 @@ String? ssoServerVersion(
 class SsoAuthPage extends ConsumerStatefulWidget {
   final ServerConfig? serverConfig;
 
-  const SsoAuthPage({super.key, this.serverConfig});
+  /// Runs the WebView off-screen and transparently while auto-login proceeds,
+  /// falling back to a visible page on error or timeout.
+  final bool hidden;
+
+  const SsoAuthPage({super.key, this.serverConfig, this.hidden = false});
 
   @override
   ConsumerState<SsoAuthPage> createState() => _SsoAuthPageState();
@@ -467,10 +471,24 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
   SsoCredentials? _ssoCredentials;
   int _autoFillGeneration = 0;
   String? _autoFillSubmittedPage;
+  Timer? _hiddenTimeout;
+  bool _hiddenTimedOut = false;
+  bool _hiddenCompleted = false;
+
+  /// Route name set by the hidden-login host so completion only pops its own
+  /// transparent dialog, never a route from a concurrent auth redirect.
+  static const String hiddenSsoRouteName = 'conduitHiddenSso';
 
   @override
   void initState() {
     super.initState();
+    if (widget.hidden) {
+      _hiddenTimeout = Timer(const Duration(seconds: 45), () {
+        if (mounted && !_tokenCaptured && !_hiddenCompleted) {
+          setState(() => _hiddenTimedOut = true);
+        }
+      });
+    }
     // Defer initialization to after first frame to ensure context is ready
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _initializeWebView();
@@ -482,6 +500,7 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
     // Increment attempt ID to cancel any in-flight token capture operations
     _captureAttemptId++;
     _autoFillGeneration++;
+    _hiddenTimeout?.cancel();
     _cancelPendingSessionReset();
     // Clear controller reference (WebViewController doesn't have a dispose method,
     // but setting to null ensures callbacks check mounted state)
@@ -1176,6 +1195,7 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
 
       if (success) {
         DebugLogger.auth('SSO login successful', scope: 'auth/sso');
+        _completeHiddenSso();
         // Navigation is handled automatically by the router when auth state
         // changes to authenticated. The router redirect will navigate to chat.
         // We don't need to call context.go() here - it can cause race conditions.
@@ -1309,6 +1329,7 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
     }
 
     if (success) {
+      _completeHiddenSso();
       // On success the router redirects to the authenticated area, exactly as
       // in _handleToken; no explicit context.go() here avoids race conditions.
       return;
@@ -1472,6 +1493,18 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
     }
   }
 
+  /// Completes a hidden auto-login exactly once and dismisses only its own
+  /// dialog route, leaving any authenticated route pushed by the router intact.
+  void _completeHiddenSso() {
+    _hiddenTimeout?.cancel();
+    if (!widget.hidden || _hiddenCompleted || !mounted) return;
+    final route = ModalRoute.of(context);
+    if (route == null || route.settings.name != hiddenSsoRouteName) return;
+    _hiddenCompleted = true;
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) navigator.maybePop(true);
+  }
+
   void _cancelPendingSessionReset() {
     final release = _releasePendingSessionReset;
     _releasePendingSessionReset = null;
@@ -1486,7 +1519,9 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
     return ConnectionWebAuthScaffold(
       title: l10n.sso,
       backLabel: l10n.back,
-      onBack: () => context.pop(),
+      onBack: widget.hidden
+          ? () => Navigator.of(context).maybePop(false)
+          : () => context.pop(),
       onRefresh: _controller == null ? null : _refresh,
       body: _buildBody(l10n),
     );
@@ -1502,7 +1537,7 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
       return _buildLoadingState(l10n);
     }
 
-    return Stack(
+    final webView = Stack(
       children: [
         InAppWebView(
           key: ValueKey<String?>(_serverUrl),
@@ -1542,6 +1577,22 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
         if (_isLoading) _buildLoadingOverlay(l10n),
       ],
     );
+    // Keep the WKWebView mounted with a real full-screen layout size: Offstage
+    // or Visibility(false) would collapse it and break onLoadStop / JS / DOM
+    // visibility checks. A transparent, off-screen translated subtree stays
+    // laid out while the user sees nothing until success or fallback.
+    if (widget.hidden && !_hiddenTimedOut && !_hiddenCompleted) {
+      return Transform.translate(
+        offset: const Offset(0, 20000),
+        child: Opacity(
+          opacity: 0,
+          child: IgnorePointer(
+            child: SizedBox.expand(child: webView),
+          ),
+        ),
+      );
+    }
+    return webView;
   }
 
   Widget _buildLoadingState(AppLocalizations l10n) {
@@ -1690,7 +1741,9 @@ class _SsoAuthPageState extends ConsumerState<SsoAuthPage> {
               ConduitButton(
                 text: l10n.back,
                 icon: Platform.isIOS ? CupertinoIcons.back : Icons.arrow_back,
-                onPressed: () => context.pop(),
+                onPressed: widget.hidden
+                    ? () => Navigator.of(context).maybePop(false)
+                    : () => context.pop(),
                 isSecondary: true,
               ),
             ],
